@@ -199,6 +199,16 @@ describe("client.request", () => {
     expect(fake.requests.map((r) => r.path)).toEqual(["/moved"]);
   });
 
+  it("a 300 rejects with kind redirect and status 300", async () => {
+    fake.on("GET", "/p", { status: 300 });
+    const client = clientFor({ apiKey: KEY });
+
+    const err = await failure(client.request("GET", "/p", { timeoutMs: 2000 }));
+
+    expect(err.kind).toBe("redirect");
+    expect(err.status).toBe(300);
+  });
+
   it("a 500 rejects with kind http, status 500 and the parsed body", async () => {
     fake.on("GET", "/boom", { status: 500, body: { detail: "broken" } });
     const client = clientFor({ apiKey: KEY });

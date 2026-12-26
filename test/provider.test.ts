@@ -170,6 +170,18 @@ describe("provider runtime", () => {
     ]);
   });
 
+  it("search returns the first 1000 code points of long content with no ellipsis", async () => {
+    const head = "😀".repeat(1000);
+    fake.on("POST", "/api/v1/memories/search", {
+      body: { items: [{ memory_id: "m1", content: `${head}${"z".repeat(200)}` }] },
+    });
+    const provider = await open(makeDeps(), ownerAuthority());
+
+    const page = await provider.search({ query: "x" });
+
+    expect(page.hits.map((h) => h.excerpt)).toEqual([head]);
+  });
+
   it("search defaults to 5 results, clamps to 1-20 and leaves min_score out when unset", async () => {
     fake.on("POST", "/api/v1/memories/search", { body: { items: [] } });
     const provider = await open(makeDeps(), ownerAuthority());

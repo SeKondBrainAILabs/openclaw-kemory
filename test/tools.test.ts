@@ -163,6 +163,59 @@ describe("kemory tools", () => {
     expect(reply).toBe(`Found 1 memories:\n\n1. [n] ${"😀".repeat(1000)}… (memory_id: ${ID_A})`);
   });
 
+  it("search drops items without a string memory_id and shows a missing namespace as unknown", async () => {
+    const { factory } = setup();
+    fake.on("POST", SEARCH_PATH, {
+      body: {
+        items: [
+          { memory_id: 42, namespace: "n", content: "numeric id" },
+          null,
+          { memory_id: ID_A, content: "x" },
+          { memory_id: ID_B, namespace: "n", content: 7 },
+        ],
+      },
+    });
+
+    const reply = await toolsFor(factory).kemory_search?.execute("call-1", { query: "q" });
+
+    expect(reply?.content[0]?.text).toBe(
+      `Found 2 memories:\n\n1. [unknown] x (memory_id: ${ID_A})\n\n2. [n]  (memory_id: ${ID_B})`,
+    );
+    expect(reply?.details).toEqual({
+      count: 2,
+      items: [
+        { memory_id: ID_A, namespace: "unknown" },
+        { memory_id: ID_B, namespace: "n" },
+      ],
+    });
+  });
+
+  it("search leaves content of exactly 1000 code points without an ellipsis", async () => {
+    const { factory } = setup();
+    const exact = "😀".repeat(1000);
+    fake.on("POST", SEARCH_PATH, {
+      body: { items: [{ memory_id: ID_A, namespace: "n", content: exact }] },
+    });
+
+    const reply = await text(toolsFor(factory).kemory_search, { query: "q" });
+
+    expect(reply).toBe(`Found 1 memories:\n\n1. [n] ${exact} (memory_id: ${ID_A})`);
+  });
+
+  it("search truncates a fractional limit and uses 5 for a limit that is not a finite number", async () => {
+    const { factory } = setup();
+    fake.on("POST", SEARCH_PATH, { body: { items: [] } });
+    const search = toolsFor(factory).kemory_search;
+
+    await text(search, { query: "q", limit: 3.9 });
+    await text(search, { query: "q", limit: "7" });
+    await text(search, { query: "q", limit: Number.POSITIVE_INFINITY });
+
+    expect(fake.requests.map((r) => (r.json() as Record<string, unknown>).limit)).toEqual([
+      3, 5, 5,
+    ]);
+  });
+
   it("search with no results says so and includes the server guidance", async () => {
     const { factory } = setup();
     const search = toolsFor(factory).kemory_search;

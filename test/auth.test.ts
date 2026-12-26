@@ -302,6 +302,21 @@ describe("refreshing the login", () => {
     expect(tokenRequests()).toHaveLength(1);
   });
 
+  it("a caller already aborted when it joins a shared refresh gets AbortError without waiting for it", async () => {
+    login({ expires_at: soon() });
+    fake.on("POST", TOKEN_PATH, { delayMs: 500, body: rotated(2) });
+    const { auth } = stack();
+    const first = auth.resolve(AbortSignal.timeout(3000));
+    await waitFor(() => tokenRequests().length === 1);
+
+    await expect(auth.resolve(AbortSignal.abort())).rejects.toMatchObject({ name: "AbortError" });
+
+    // The rejection came while the refresh was still pending, and did not cancel it.
+    expect(readCredentialsFile(tmp.home).refresh_token).toBe("refresh-token-one");
+    expect((await first)?.headers.Authorization).toBe("Bearer access-token-2");
+    expect(tokenRequests()).toHaveLength(1);
+  });
+
   it("a slow issuer counts against the request deadline", async () => {
     login({ expires_at: soon() });
     fake.on("POST", TOKEN_PATH, { delayMs: 1500, body: rotated(2) });

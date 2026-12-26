@@ -76,7 +76,7 @@ openclaw kemory status
 ## What is captured and where
 
 - Only prompts OpenClaw marks as the owner's own direct messages. Assistant replies and other senders' messages are never captured.
-- Secrets are redacted with the same rules as the Kemory CLI (bearer tokens, API keys, passwords, private keys and similar patterns).
+- Secrets are redacted with the same rules as the Kemory CLI (bearer tokens, API keys, passwords, private keys and similar patterns). Passwords in `-u`/`--user user:password` arguments (also `-U` and `--proxy-user`) are redacted too. Any command's `-u` value counts, so the text after the colon in values such as `docker exec -u node:node` is hidden as well.
 - Each save holds at most the last 12 new prompts and 8000 characters.
 - Prompts are saved mid-session once 3 new ones have built up. Whatever is still unsent is flushed at compaction, at session end and at gateway shutdown.
 - They are stored in the namespace `user:sessions` with visibility `user-private`, in the organisation your login or API key belongs to.

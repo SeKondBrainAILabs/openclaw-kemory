@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Auth, type AuthProvider, createAuthProvider } from "../src/auth.js";
 import { createKemoryClient, KemoryError } from "../src/client.js";
 import { parseConfig } from "../src/config.js";
@@ -399,6 +399,29 @@ describe("client.request", () => {
     expect(err.kind).toBe("timeout");
     expect(Date.now() - started).toBeLessThan(1000);
     expect(fake.requests).toHaveLength(0);
+  });
+
+  it("a deadline already past when the wait starts rejects with kind timeout at once", async () => {
+    const auth: AuthProvider = {
+      resolve: () => new Promise(() => {}),
+      refreshAfter401: async () => null,
+    };
+    // AbortSignal.timeout never returns an aborted signal, so the elapsed one is injected.
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort());
+    try {
+      const request = createKemoryClient(auth, { version: VERSION }).request("GET", "/p", {
+        timeoutMs: 200,
+      });
+      const outcome = await Promise.race([
+        request.catch((err: unknown) => err),
+        new Promise((resolve) => setTimeout(resolve, 500, "still waiting")),
+      ]);
+
+      expect(outcome).toBeInstanceOf(KemoryError);
+      expect(outcome).toMatchObject({ kind: "timeout" });
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it("the api key never appears in an error message", async () => {

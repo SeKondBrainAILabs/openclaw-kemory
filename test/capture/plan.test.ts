@@ -206,6 +206,34 @@ describe("planCapture", () => {
   });
 });
 
+describe("planCapture after compaction", () => {
+  it("does not skip new prompts when a repeated prompt lands on the stored position", () => {
+    // Four prompts were captured; the last one was a short "yes".
+    const stored = planCapture({
+      prompts: ["a", "b", "c", "yes"],
+      state: null,
+      kind: "incremental",
+      when: "mid-session",
+      channel: "test",
+    });
+    if (!stored) throw new Error("expected a plan");
+
+    // Compaction kept only the tail: the stored "yes", then four prompts never sent,
+    // one of which is another "yes" that happens to sit at index captured_turns - 1.
+    const plan = planCapture({
+      prompts: ["yes", "d", "e", "yes", "f"],
+      state: stored.next,
+      kind: "flush",
+      when: "before compaction",
+      channel: "test",
+    });
+
+    expect(plan?.content.split("\n\n").at(-1)).toBe("- d\n- e\n- yes\n- f");
+    expect(plan?.turns).toBe(4);
+    expect(plan?.content).toContain("turns 2-5).");
+  });
+});
+
 describe("fingerprint", () => {
   it("is the first 16 hex characters of the sha256", () => {
     expect(fingerprint("abc")).toBe(sha256("abc").slice(0, 16));
@@ -229,9 +257,21 @@ describe("newPromptStart", () => {
   it("trusts the stored position when the prompt there is the last stored one", () => {
     expect(newPromptStart(["a", "b", "c", "d"], stateFor(["a", "b"]))).toBe(2);
     expect(newPromptStart(["a", "b"], stateFor(["a", "b"]))).toBe(2);
-    // The position at the very end is trusted even when the prompt before it differs.
-    const state = { digest: "d", captured_turns: 2, recent: ["x", "yes"].map(fingerprint) };
-    expect(newPromptStart(["z", "yes"], state)).toBe(2);
+  });
+
+  it("does not trust the stored position when the prompt before it differs, even at the end of the history", () => {
+    expect(newPromptStart(["z", "yes"], stateFor(["x", "yes"]))).toBe(0);
+    expect(newPromptStart(["yes", "d", "e", "yes"], stateFor(["a", "b", "c", "yes"]))).toBe(1);
+  });
+
+  it("never starts after the stored position when the stored pair is repeated later", () => {
+    const state = stateFor(["a", "b", "c", "yes"]);
+    expect(newPromptStart(["yes", "d", "e", "yes", "c", "yes", "f"], state)).toBe(1);
+    expect(newPromptStart(["c", "yes", "d", "c", "yes", "f"], state)).toBe(2);
+  });
+
+  it("trusts a stored position of 1, which has no prompt before it to compare", () => {
+    expect(newPromptStart(["yes", "b", "yes", "e"], stateFor(["a", "b", "yes"], 1))).toBe(1);
   });
 
   it("searches from the newest prompt back, so an earlier copy of the stored pair is ignored", () => {

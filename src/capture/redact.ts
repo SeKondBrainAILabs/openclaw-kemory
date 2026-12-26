@@ -7,9 +7,16 @@
 // The assignment is ':', '=' or '=>' (PHP arrays, Ruby hashes, Perl's fat comma). A JavaScript
 // arrow function whose parameter is a keyword (`token => token.trim()`) is redacted too: a missed
 // password is worse.
+// JSON nested in JSON strings (more backslashes, line breaks written as \n) is matched by
+// NESTED_ASSIGNMENT below, not by a wider separator here: in 'secret:\n  db_password: ...' a wider
+// one takes 'db_password:' as the value of 'secret' and leaves the password in clear.
 // USER_FLAG below follows kemory-plugin plugin/scripts/redact.py.
 const CREDENTIAL_PATTERN =
   /(bearer\s+[\w\-.]{8,}|(?:api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd)\\?["']?\s*[:=]>?\s*\\?["']?(?:bearer\s+)?[^\s"',;}]{6,}|sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|-----BEGIN[^-]+PRIVATE KEY-----)/;
+
+// The caps on backslashes and whitespace bound the scan.
+const NESTED_ASSIGNMENT =
+  /(?:api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd)\\{0,32}["']?(?:\s|\\{1,32}[nrt]){0,256}[:=]>?(?:\s|\\{1,32}[nrt]){0,256}\\{0,32}["']?(?:bearer\s+)?[^\s"',;}]{6,}/;
 
 // The password in a user:password argument of -u, -U, --user or --proxy-user (curl and the like), on
 // any command: aliases, $CURL and prose leak it too. The flag ends a short cluster (-sSu), takes
@@ -60,6 +67,7 @@ const USER_FLAG = new RegExp(
 
 // matchAll works on a copy of the regex, so sharing this one carries no lastIndex between calls.
 const EVERY_CREDENTIAL = new RegExp(CREDENTIAL_PATTERN.source, "gi");
+const EVERY_NESTED = new RegExp(NESTED_ASSIGNMENT.source, "gi");
 
 // The end of an escape: \n, \r, \t or \uXXXX from JSON, or a percent-escape. Its last character
 // can be a letter, so (?<![a-z]) alone would refuse a header name that follows it.
@@ -80,9 +88,10 @@ const TOKEN_SHAPE = /[0-9=]|:.|^[^a-z]*[a-z][^A-Z]*[A-Z]/s;
 /** Replaces credentials in free text with [REDACTED]. */
 export function redact(text: string): string {
   // No pattern is a branch of another, and none is a second pass: a branch wins the leftmost match
-  // and can leave a later secret in clear. All run on the original text and their spans are merged.
+  // and can leave a later secret in clear, and replacing one's matches first could consume a
+  // keyword that another needs. All run on the original text and their spans are merged.
   const spans: [number, number][] = [];
-  for (const match of text.matchAll(EVERY_CREDENTIAL)) {
+  for (const match of [...text.matchAll(EVERY_CREDENTIAL), ...text.matchAll(EVERY_NESTED)]) {
     spans.push([match.index, match.index + match[0].length]);
   }
   for (const match of text.matchAll(USER_FLAG)) {

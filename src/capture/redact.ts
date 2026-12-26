@@ -50,21 +50,12 @@ export function redact(text: string): string {
   }
   spans.sort(([a], [b]) => a - b);
 
-  const merged: [number, number][] = [];
-  for (const [start, end] of spans) {
-    const last = merged.at(-1);
-    if (last && start < last[1]) {
-      last[1] = Math.max(last[1], end);
-    } else {
-      merged.push([start, end]);
-    }
-  }
-
+  // A span that starts inside the previous one extends it; touching spans stay separate.
   let out = "";
   let copied = 0;
-  for (const [start, end] of merged) {
-    out += `${text.slice(copied, start)}[REDACTED]`;
-    copied = end;
+  for (const [start, end] of spans) {
+    if (start >= copied) out += `${text.slice(copied, start)}[REDACTED]`;
+    copied = Math.max(copied, end);
   }
   return out + text.slice(copied);
 }

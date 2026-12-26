@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Auth, type AuthProvider, createAuthProvider } from "../src/auth.js";
 import { createKemoryClient, KemoryError } from "../src/client.js";
 import { parseConfig } from "../src/config.js";
@@ -199,6 +199,16 @@ describe("client.request", () => {
     expect(fake.requests.map((r) => r.path)).toEqual(["/moved"]);
   });
 
+  it("a 300 rejects with kind redirect and status 300", async () => {
+    fake.on("GET", "/p", { status: 300 });
+    const client = clientFor({ apiKey: KEY });
+
+    const err = await failure(client.request("GET", "/p", { timeoutMs: 2000 }));
+
+    expect(err.kind).toBe("redirect");
+    expect(err.status).toBe(300);
+  });
+
   it("a 500 rejects with kind http, status 500 and the parsed body", async () => {
     fake.on("GET", "/boom", { status: 500, body: { detail: "broken" } });
     const client = clientFor({ apiKey: KEY });
@@ -245,6 +255,23 @@ describe("client.request", () => {
       createKemoryClient(auth, { version: VERSION }).request("GET", "/p", { timeoutMs: 2000 }),
     );
     expect(err.kind).toBe("network");
+  });
+
+  it("a plain error from auth.resolve rejects with kind network and sends no request", async () => {
+    const auth: AuthProvider = {
+      resolve: async () => {
+        throw new TypeError("fetch failed");
+      },
+      refreshAfter401: async () => null,
+    };
+
+    const err = await failure(
+      createKemoryClient(auth, { version: VERSION }).request("GET", "/p", { timeoutMs: 2000 }),
+    );
+
+    expect(err.kind).toBe("network");
+    expect(err.message).toBe("kemory network: GET /p");
+    expect(fake.requests).toHaveLength(0);
   });
 
   it("no credential rejects with kind not_signed_in and sends no request", async () => {
@@ -399,6 +426,29 @@ describe("client.request", () => {
     expect(err.kind).toBe("timeout");
     expect(Date.now() - started).toBeLessThan(1000);
     expect(fake.requests).toHaveLength(0);
+  });
+
+  it("a deadline already past when the wait starts rejects with kind timeout at once", async () => {
+    const auth: AuthProvider = {
+      resolve: () => new Promise(() => {}),
+      refreshAfter401: async () => null,
+    };
+    // AbortSignal.timeout never returns an aborted signal, so the elapsed one is injected.
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort());
+    try {
+      const request = createKemoryClient(auth, { version: VERSION }).request("GET", "/p", {
+        timeoutMs: 200,
+      });
+      const outcome = await Promise.race([
+        request.catch((err: unknown) => err),
+        new Promise((resolve) => setTimeout(resolve, 500, "still waiting")),
+      ]);
+
+      expect(outcome).toBeInstanceOf(KemoryError);
+      expect(outcome).toMatchObject({ kind: "timeout" });
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it("the api key never appears in an error message", async () => {

@@ -46,13 +46,16 @@ afterEach(async () => {
   await fake.close();
 });
 
-function setup(raw: Record<string, unknown> = {}): { fakeApi: FakeApi; factory: Factory } {
+function setup(
+  raw: Record<string, unknown> = {},
+  overrides: Partial<PluginDeps> = {},
+): { fakeApi: FakeApi; factory: Factory } {
   const fakeApi = createFakeApi();
   const config = parseConfig({ baseUrl: fake.url, apiKey: "test-key-123456", ...raw }, {});
   const log = createLog(fakeApi.api.logger, { debug: true });
   const auth = createAuthProvider(config, { log, home: home.home });
   const client = createKemoryClient(auth, { version: VERSION });
-  const deps: PluginDeps = { config, client, auth, log, home: home.home };
+  const deps: PluginDeps = { config, client, auth, log, home: home.home, ...overrides };
   registerTools(fakeApi.api, deps);
   return { fakeApi, factory: fakeApi.tools[0]?.tool as Factory };
 }
@@ -158,6 +161,59 @@ describe("kemory tools", () => {
     const reply = await text(toolsFor(factory).kemory_search, { query: "q" });
 
     expect(reply).toBe(`Found 1 memories:\n\n1. [n] ${"😀".repeat(1000)}… (memory_id: ${ID_A})`);
+  });
+
+  it("search drops items without a string memory_id and shows a missing namespace as unknown", async () => {
+    const { factory } = setup();
+    fake.on("POST", SEARCH_PATH, {
+      body: {
+        items: [
+          { memory_id: 42, namespace: "n", content: "numeric id" },
+          null,
+          { memory_id: ID_A, content: "x" },
+          { memory_id: ID_B, namespace: "n", content: 7 },
+        ],
+      },
+    });
+
+    const reply = await toolsFor(factory).kemory_search?.execute("call-1", { query: "q" });
+
+    expect(reply?.content[0]?.text).toBe(
+      `Found 2 memories:\n\n1. [unknown] x (memory_id: ${ID_A})\n\n2. [n]  (memory_id: ${ID_B})`,
+    );
+    expect(reply?.details).toEqual({
+      count: 2,
+      items: [
+        { memory_id: ID_A, namespace: "unknown" },
+        { memory_id: ID_B, namespace: "n" },
+      ],
+    });
+  });
+
+  it("search leaves content of exactly 1000 code points without an ellipsis", async () => {
+    const { factory } = setup();
+    const exact = "😀".repeat(1000);
+    fake.on("POST", SEARCH_PATH, {
+      body: { items: [{ memory_id: ID_A, namespace: "n", content: exact }] },
+    });
+
+    const reply = await text(toolsFor(factory).kemory_search, { query: "q" });
+
+    expect(reply).toBe(`Found 1 memories:\n\n1. [n] ${exact} (memory_id: ${ID_A})`);
+  });
+
+  it("search truncates a fractional limit and uses 5 for a limit that is not a finite number", async () => {
+    const { factory } = setup();
+    fake.on("POST", SEARCH_PATH, { body: { items: [] } });
+    const search = toolsFor(factory).kemory_search;
+
+    await text(search, { query: "q", limit: 3.9 });
+    await text(search, { query: "q", limit: "7" });
+    await text(search, { query: "q", limit: Number.POSITIVE_INFINITY });
+
+    expect(fake.requests.map((r) => (r.json() as Record<string, unknown>).limit)).toEqual([
+      3, 5, 5,
+    ]);
   });
 
   it("search with no results says so and includes the server guidance", async () => {
@@ -328,6 +384,22 @@ describe("kemory tools", () => {
     }
   });
 
+  it.each([
+    ["no detail", {}],
+    ["an empty suggested list", { detail: { requested: "user:pref", suggested: [] } }],
+  ])("store reports a 409 with %s as a failed request", async (_case, body) => {
+    const { factory } = setup();
+    fake.on("POST", MEMORIES_PATH, { status: 409, body });
+    const store = toolsFor(factory).kemory_store;
+
+    const reply = await store?.execute("call-1", { content: "x", namespace: "user:pref" });
+
+    expect(reply?.content[0]?.text).toBe(
+      "Kemory request failed (http 409); memory is unavailable right now.",
+    );
+    expect(reply?.details).toEqual({ error: "http", status: 409 });
+  });
+
   it("forget deletes by id and reports a 404 as not found", async () => {
     const { factory } = setup();
     const forget = toolsFor(factory).kemory_forget;
@@ -397,6 +469,29 @@ describe("kemory tools", () => {
     expect(await text(profile, {})).toBe("No Kemory context yet.");
   });
 
+  it("profile skips entries whose namespace or summary is missing or not a string", async () => {
+    const { factory } = setup();
+    fake.on("GET", CONTEXT_PATH, {
+      body: {
+        namespaces: [
+          { namespace: "user:prefs", summary: "Likes terse answers." },
+          { summary: "No namespace." },
+          { namespace: 7, summary: "Numeric namespace." },
+          { namespace: "no:summary" },
+          { namespace: "numeric:summary", summary: 42 },
+          { namespace: "team:docs", summary: "Docs live in /docs." },
+        ],
+      },
+    });
+
+    const reply = await toolsFor(factory).kemory_profile?.execute("call-1", {});
+
+    expect(reply?.content[0]?.text).toBe(
+      "- [user:prefs] Likes terse answers.\n- [team:docs] Docs live in /docs.",
+    );
+    expect(reply?.details).toEqual({ count: 2 });
+  });
+
   it("profile cuts the listing to 8000 code points in total", async () => {
     const { factory } = setup();
     fake.on("GET", CONTEXT_PATH, {
@@ -462,6 +557,25 @@ describe("kemory tools", () => {
 
     const failures = warnings(fakeApi).map((l) => l.msg);
     expect(failures.some((m) => m.startsWith("kemory: tool failed:"))).toBe(true);
+  });
+
+  it("an error that is not a KemoryError gets the generic failure reply and never throws", async () => {
+    // The real client only rejects with KemoryError, so a stand-in is needed.
+    const client: PluginDeps["client"] = {
+      request: () => Promise.reject(new TypeError("unexpected")),
+    };
+    const { fakeApi, factory } = setup({}, { client });
+
+    const reply = await toolsFor(factory).kemory_profile?.execute("call-1", {});
+
+    expect(reply?.content).toEqual([
+      {
+        type: "text",
+        text: "Kemory request failed (error); memory is unavailable right now.",
+      },
+    ]);
+    expect(reply?.details).toEqual({ error: "error" });
+    expect(warnings(fakeApi).map((l) => l.msg)).toEqual(["kemory: tool failed: unexpected"]);
   });
 
   it("every tool gives up at requestTimeoutMs", async () => {

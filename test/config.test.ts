@@ -48,6 +48,16 @@ describe("parseConfig", () => {
     expect(parseConfig({ baseUrl: "http://127.0.0.1:9/" }, {}).baseUrl).toBe("http://127.0.0.1:9");
   });
 
+  it("clamps the timeouts to their limits and truncates fractions", () => {
+    const recall = (recallTimeoutMs: number) =>
+      parseConfig({ recallTimeoutMs }, {}).recallTimeoutMs;
+    const request = (requestTimeoutMs: number) =>
+      parseConfig({ requestTimeoutMs }, {}).requestTimeoutMs;
+
+    expect([recall(50), recall(99999), recall(2500.9)]).toEqual([100, 15000, 2500]);
+    expect([request(10), request(999999)]).toEqual([1000, 60000]);
+  });
+
   it("a SecretRef object apiKey sets apiKeyRef and leaves apiKey undefined", () => {
     const config = parseConfig({ apiKey: { source: "env", provider: "default", id: "KEY" } }, {});
     expect(config.apiKeyRef).toBe(true);

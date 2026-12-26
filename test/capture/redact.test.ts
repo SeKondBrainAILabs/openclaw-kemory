@@ -124,6 +124,187 @@ describe("redact", () => {
   });
 });
 
+// The tables follow kemory-plugin test/test_hooks.py, so the two redactors stay comparable.
+describe("redact user:password flag arguments", () => {
+  it("redacts only the password in a user:password flag argument", () => {
+    const around: [string, string][] = [
+      ["-u admin:", ""],
+      ["--user admin:", ""],
+      ["--user=admin:", ""],
+      ["-uadmin:", ""],
+      ["-u$USER:", ""],
+      [`-u\${USER}:`, ""],
+      ["-u:", ""],
+      ["-sSu admin:", ""],
+      ["-U proxy:", ""],
+      ["--proxy-user proxy:", ""],
+      ['-u "admin:', '"'],
+      ["--user='admin:", "'"],
+      ['-u "$USER":', ""],
+      ['-u "admin":', ""],
+      ["-u 'admin':", ""],
+      ["-u $USER:", ""],
+      ["-u :", ""],
+    ];
+    const cases: [string, string][] = around.map(([before, after]) => [
+      `curl ${before}S3cretPassw0rd${after} https://x.test`,
+      `curl ${before}[REDACTED]${after} https://x.test`,
+    ]);
+    cases.push(
+      [
+        'curl -u "admin:my pass S3cretPassw0rd" https://x.test',
+        'curl -u "admin:[REDACTED]" https://x.test',
+      ],
+      [
+        'curl -u admin:"my S3cretPassw0rd" https://x.test',
+        "curl -u admin:[REDACTED] https://x.test",
+      ],
+      [
+        'curl -u "admin":"S3cretPassw0rd" https://x.test',
+        'curl -u "admin":[REDACTED] https://x.test',
+      ],
+      [
+        "curl -u 'admin':'S3cretPassw0rd' https://x.test",
+        "curl -u 'admin':[REDACTED] https://x.test",
+      ],
+      ["$CURL -u admin:S3cretPassw0rd x.test", "$CURL -u admin:[REDACTED] x.test"],
+      [
+        '["curl", "-u", "admin:S3cretPassw0rd", "https://x.test"]',
+        '["curl", "-u", "admin:[REDACTED]", "https://x.test"]',
+      ],
+      [
+        "curl -u admin:a:b@c,d;S3cretPassw0rd https://x.test",
+        "curl -u admin:[REDACTED] https://x.test",
+      ],
+      [
+        "curl -u 'admin:$ecretS3cretPassw0rd' https://x.test",
+        "curl -u 'admin:[REDACTED]' https://x.test",
+      ],
+      // A second secret on the line still goes.
+      ["curl -u admin:S3cretPassw0rd password=hunter22x", "curl -u admin:[REDACTED] [REDACTED]"],
+      // Both patterns match the same text: one placeholder.
+      ["curl -u admin:password=hunter22x y", "curl -u admin:[REDACTED] y"],
+    );
+    for (const [input, want] of cases) {
+      expect(redact(input), input).toBe(want);
+    }
+  });
+
+  it("redacts user:password under glued quotes and JSON escapes", () => {
+    // In the String.raw lines the backslashes are literal.
+    for (const input of [
+      'curl -u"admin:S3cretPassw0rd" x',
+      String.raw`curl -u \"admin\":\"S3cretPassw0rd\" x`,
+      "curl -u'$USER:S3cretPassw0rd' x",
+      String.raw`-u \"admin:S3cretPassw0rd z\"`,
+      String.raw`{"cmd": "curl -u \"$USER\":S3cretPassw0rd x"}`,
+      String.raw`a\ncurl -u admin:S3cretPassw0rd x`,
+      String.raw`{"cmd": "curl -u admin:\"my S3cretPassw0rd\" x"}`,
+      String.raw`curl -u admin:"my\"x S3cretPassw0rd" x`,
+      // Upstream's \w takes any letter; a JavaScript \w is ASCII only.
+      'curl -u"Ünal:S3cretPassw0rd" x',
+    ]) {
+      const out = redact(input);
+      expect(out, input).not.toContain("S3cretPassw0rd");
+      expect(out.split("[REDACTED]"), input).toHaveLength(2);
+    }
+  });
+
+  it("redacts every covered flag, user name and quoting combination, plain and JSON-encoded", () => {
+    const flags = ["-u ", "-u", "-U ", "-sSu ", "--user ", "--user=", "--proxy-user "];
+    const users = ["admin", "a.b+c@corp.test", "$USER", `\${USER}`, "CORP\\admin", ""];
+    const lines: string[] = [];
+    for (const flag of flags) {
+      for (const user of users) {
+        const values = [`${user}:S3cretPassw0rd`];
+        for (const q of ["'", '"']) {
+          values.push(
+            `${q}${user}${q}:S3cretPassw0rd`,
+            `${user}:${q}my S3cretPassw0rd${q}`,
+            `${q}${user}${q}:${q}my S3cretPassw0rd${q}`,
+            `${q}${user}:my S3cretPassw0rd${q}`,
+          );
+        }
+        for (const value of values) {
+          // Not covered: an empty quoted user name glued to the flag.
+          if (flag === "-u" && user === "" && /^["']/.test(value)) continue;
+          const command = `curl ${flag}${value} x`;
+          lines.push(command, `{"cmd": ${JSON.stringify(command)}}`);
+        }
+      }
+    }
+    for (const q of ["'", '"']) {
+      for (const flag of ["-u", "-U", "--user", "--proxy-user"]) {
+        const argv = `[${q}curl${q}, ${q}${flag}${q}, ${q}admin:my S3cretPassw0rd${q}]`;
+        lines.push(argv, JSON.stringify(argv));
+      }
+    }
+    expect(lines).toHaveLength(760);
+    for (const line of lines) {
+      const out = redact(line);
+      expect(out, line).not.toContain("S3cretPassw0rd");
+      expect(out.split("[REDACTED]"), line).toHaveLength(2);
+    }
+  });
+
+  it("keeps flag arguments that hold no password", () => {
+    // A bare or empty user, a uid:gid pair, a URL, a variable or placeholder, and text that only
+    // names the flag.
+    for (const input of [
+      "curl -u admin https://ci.example.test:8443/api",
+      "curl -u admin: https://x.test",
+      "curl -u: x",
+      "sudo -u postgres psql",
+      "git push -u origin HEAD:main",
+      "systemctl --user status: ok",
+      "curl -u '' https://x.test:8443/a",
+      'curl -u "admin":"" https://x.test',
+      "docker run -u 1000:1000 img",
+      "docker run -u1000:1000 img",
+      'docker run --user "1000:1000" img',
+      'docker run --user "$(id -u):$(id -g)" img',
+      'docker run -u "$(id -u)":"$(id -g)" img',
+      "docker run -u $(id -u):$(id -g) img",
+      "docker run -u$(id -u):$(id -g) img",
+      "curl -u $USER:$PASS https://x.test",
+      "curl -u$USER:$PASS x",
+      `curl -u "\${USER}:\${PASS}" https://x.test`,
+      'curl -u "$USER":"$PASS" https://x.test',
+      'curl -u "$USER:$PASS" https://x.test',
+      "curl -u <user>:<password> https://x.test",
+      'sqlmap -u "http://site.test/?id=1"',
+      "ffuf -u https://site.test:8443/FUZZ",
+      "pip install --user git+https://github.com/x/y",
+      'the "-u" option: it sets the user',
+      "'-u' means: unbuffered output",
+      "-u: the user name",
+      "use -u/--user: name and password",
+      '{"--user": "admin", "x": "y"}',
+      '["curl","-u","admin","https://x.test:8443"]',
+      'p.add_argument("--user")  # note: required',
+      'p.add_argument("-u", "--user", help="login: name")',
+    ]) {
+      expect(redact(input), input).toBe(input);
+    }
+  });
+
+  it("returns long repeated flags with no password unchanged", () => {
+    // Flags with no value, quotes that never close and runs near the caps: a pattern that rescans
+    // the rest of the text from each flag runs past the test timeout.
+    for (const unit of [
+      "-u ",
+      '-u "',
+      '"-u", ',
+      `-u ${"a".repeat(250)} `,
+      `-u "${"a".repeat(250)}" `,
+      "-u$",
+    ]) {
+      const input = unit.repeat(Math.ceil(110_000 / unit.length));
+      expect(redact(input) === input, unit).toBe(true);
+    }
+  });
+});
+
 describe("redact credential shapes", () => {
   const keywords = [
     "api_key",

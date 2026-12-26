@@ -159,6 +159,11 @@ describe("stripOpenClawMetadata", () => {
     expect(stripOpenClawMetadata("Context:\nstill here")).toBe("Context:\nstill here");
   });
 
+  it("keeps a Context: line and an active_memory_plugin block that has no closing tag", () => {
+    const text = "Context:\n<active_memory_plugin>\nrecalled\n\nask";
+    expect(stripOpenClawMetadata(text)).toBe(text);
+  });
+
   it("removes the trailing Context block and everything after it", () => {
     expect(stripOpenClawMetadata(`question\n\nContext: ${CTX}\nchannel: x\nmore`)).toBe("question");
     expect(stripOpenClawMetadata(`question\n  Context: ${CTX}  \nrest`)).toBe("question");
@@ -169,6 +174,11 @@ describe("stripOpenClawMetadata", () => {
     expect(stripOpenClawMetadata(json)).toBe("before\nafter");
     const plain = `before\nSender ${CTX}\nname: x\nid: 1\n\n\nafter`;
     expect(stripOpenClawMetadata(plain)).toBe("before\nafter");
+  });
+
+  it("removes a header and everything after it when its json fence is never closed", () => {
+    const text = `before\nSender ${CTX}\n\`\`\`json\n{"a":1}\n\nafter`;
+    expect(stripOpenClawMetadata(text)).toBe("before");
   });
 
   it("does not treat a short line ending in the marker as a header", () => {
@@ -208,6 +218,7 @@ describe("stripOpenClawMetadata", () => {
     const variants = [
       legacyInput({ header: "Sender info: " }),
       legacyInput({ json: '{"a":1}' }),
+      legacyInput({ json: '{"requester_profile":' }),
       legacyInput({ json: '{"requester_profile":[1]}' }),
       legacyInput({ json: '{"requester_profile":{"id":"u1"},"requester_profile_hint":"x"}' }),
       legacyInput({ gap: "\n" }),

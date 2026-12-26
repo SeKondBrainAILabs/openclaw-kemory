@@ -327,6 +327,29 @@ describe("kemory tools", () => {
     expect(await text(profile, {})).toBe("No Kemory context yet.");
   });
 
+  it("profile skips entries whose namespace or summary is missing or not a string", async () => {
+    const { factory } = setup();
+    fake.on("GET", CONTEXT_PATH, {
+      body: {
+        namespaces: [
+          { namespace: "user:prefs", summary: "Likes terse answers." },
+          { summary: "No namespace." },
+          { namespace: 7, summary: "Numeric namespace." },
+          { namespace: "no:summary" },
+          { namespace: "numeric:summary", summary: 42 },
+          { namespace: "team:docs", summary: "Docs live in /docs." },
+        ],
+      },
+    });
+
+    const reply = await toolsFor(factory).kemory_profile?.execute("call-1", {});
+
+    expect(reply?.content[0]?.text).toBe(
+      "- [user:prefs] Likes terse answers.\n- [team:docs] Docs live in /docs.",
+    );
+    expect(reply?.details).toEqual({ count: 2 });
+  });
+
   it("profile cuts the listing to 8000 code points in total", async () => {
     const { factory } = setup();
     fake.on("GET", CONTEXT_PATH, {

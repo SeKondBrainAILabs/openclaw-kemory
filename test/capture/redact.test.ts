@@ -609,3 +609,317 @@ describe("redact: current API key formats", () => {
     }
   });
 });
+
+// All values are made up or vendor documentation examples. Only the secret part must be gone.
+const cases: [name: string, text: string, secret: string][] = [
+  [
+    "an AWS secret access key assignment",
+    "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+  ],
+  [
+    "an Authorization: Basic header",
+    "Authorization: Basic dXNlcjpzM2NyZXRwYXNz",
+    "dXNlcjpzM2NyZXRwYXNz",
+  ],
+  [
+    "the password in a scheme://user:password@host URL",
+    "postgres://admin:s3cretPassw0rd@db.internal:5432/app",
+    "s3cretPassw0rd",
+  ],
+  // Joined here so that secret scanners do not take the made-up value for a real key.
+  ...["live", "test"].map((mode): [string, string, string] => {
+    const key = ["sk", mode, "51Habcdefghijklmnopqrstuv"].join("_");
+    return [`a Stripe sk_${mode}_ key`, `use ${key} here`, key];
+  }),
+];
+
+describe("redact: more credential shapes", () => {
+  it.each(cases)("redacts %s", (_name, text, secret) => {
+    const out = redact(text);
+    expect(out).not.toContain(secret);
+    expect(out).toContain("[REDACTED]");
+  });
+
+  const awsKey = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+  // Access key IDs, long-term and temporary.
+  const awsId = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
+  const awsTempId = ["ASIA", "IOSFODNN7EXAMPLE"].join("");
+  const basic = "dXNlcjpzM2NyZXRwYXNz";
+  const stripe = (prefix: string, mode: string, body: string) => [prefix, mode, body].join("_");
+
+  it("redacts a value assigned to every ...key name, in every quoting, separator and JSON nesting", () => {
+    const names = [
+      "AWS_SECRET_ACCESS_KEY",
+      "aws_secret_access_key",
+      "SecretAccessKey",
+      "SECRET_KEY",
+      "secret-key",
+      "secretkey",
+      "JWT_SECRET_SIGNING_KEY",
+      "private_key",
+      "private-key",
+      "privateKey",
+      "access_key",
+      "ACCESS-KEY",
+      "AccountKey",
+      "account_key",
+    ];
+    const value = "abcdef123456";
+    for (const name of names) {
+      for (const quote of ["", '"', "'", '\\"']) {
+        for (const separator of [":", "=", ": ", " = ", " => "]) {
+          for (let levels = 0; levels <= 4; levels += 1) {
+            const line = `${quote}${name}${quote}${separator}${quote}${value}${quote}`;
+            const input = nest(line, levels);
+            const out = redact(input);
+            expect(out, input).not.toContain(value);
+            expect(out, input).toContain("[REDACTED]");
+          }
+        }
+      }
+    }
+    expect(redact(`AWS_SECRET_ACCESS_KEY=${awsKey}`)).toBe("AWS_[REDACTED]");
+    expect(redact(`{"SecretAccessKey": "${awsKey}"}`)).toBe('{"[REDACTED]"}');
+    expect(redact("access_key=abcde")).toBe("access_key=abcde");
+  });
+
+  it("redacts only the key in an AWS secret access key pasted without an assignment, in every JSON nesting", () => {
+    const around: [string, string][] = [
+      ["AWS Secret Access Key [None]: ", ""],
+      ["AWS Secret Access Key [****************ABCD]: ", ""],
+      ["Secret access key: ", ""],
+      ["Secret access key\t", ""],
+      ["Secret access key\n", ""],
+      ["| Secret access key | ", " |"],
+      ["aws configure set aws_secret_access_key ", ""],
+      ['aws configure set aws_secret_access_key "', '"'],
+      ["aws configure set aws_secret_access_key '", "'"],
+      ["<SecretAccessKey>", "</SecretAccessKey>"],
+      ["my secret access key is ", ""],
+    ];
+    for (const [before, after] of around) {
+      for (let levels = 0; levels <= 4; levels += 1) {
+        const input = nest(`${before}${awsKey}${after}`, levels);
+        expect(redact(input), input).toBe(nest(`${before}[REDACTED]${after}`, levels));
+      }
+    }
+    // The words of the name may be joined by a blank, a tab, '_', '-' or nothing.
+    for (const join of [" ", "\t", "_", "-", ""]) {
+      const name = ["SECRET", "ACCESS", "KEY"].join(join);
+      expect(redact(`${name} ${awsKey}`), name).toBe(`${name} [REDACTED]`);
+    }
+  });
+
+  it("redacts an AWS secret key that follows its access key ID, with or without a header row, in every JSON nesting", () => {
+    const gone = "[REDACTED]";
+    const rows: [string, string][] = [
+      [
+        `Access key ID,Secret access key\r\n${awsId},${awsKey}`,
+        `Access key ID,Secret access key\r\n${gone},${gone}`,
+      ],
+      [
+        `Access key ID,Secret access key\n${awsTempId},${awsKey}`,
+        `Access key ID,Secret access key\n${awsTempId},${gone}`,
+      ],
+      [
+        `Access key\tSecret access key\n${awsId}\t${awsKey}`,
+        `Access key\tSecret access key\n${gone}\t${gone}`,
+      ],
+      [
+        `User name,Password,Access key ID,Secret access key,Console login link\r\nbob,,${awsId},${awsKey},https://example.com/console`,
+        `User name,Password,Access key ID,Secret access key,Console login link\r\nbob,,${gone},${gone},https://example.com/console`,
+      ],
+      [
+        `| Access key ID | Secret access key |\n| --- | --- |\n| ${awsId} | ${awsKey} |`,
+        `| Access key ID | Secret access key |\n| --- | --- |\n| ${gone} | ${gone} |`,
+      ],
+      [`${awsId}\n${awsKey}`, `${gone}\n${gone}`],
+    ];
+    for (const [text, want] of rows) {
+      for (let levels = 0; levels <= 4; levels += 1) {
+        const input = nest(text, levels);
+        expect(redact(input), input).toBe(nest(want, levels));
+      }
+    }
+  });
+
+  it("redacts only the credential in a Basic header, in every header form", () => {
+    // The header forms of the 'Authorization: Token' tests.
+    const forms: ((credential: string) => string)[] = [
+      (c) => `Authorization: Basic ${c}`,
+      (c) => `-H 'Authorization: basic ${c}'`,
+      (c) => `{"Authorization": "Basic ${c}"}`,
+      (c) => `{\\"Authorization\\": \\"Basic ${c}\\"}`,
+      (c) => `{\\\\\\"Authorization\\\\\\": \\\\\\"Basic ${c}\\\\\\"}`,
+      (c) => `conn.setRequestProperty("Authorization", "Basic ${c}")`,
+      (c) => `Proxy-Authorization: Basic ${c}`,
+      (c) => `proxy_set_header Authorization "Basic ${c}";`,
+      (c) => `{'Authorization' => 'Basic ${c}'}`,
+      (c) => `headers['Authorization'] = 'Basic ${c}'`,
+      (c) => `HTTP_AUTHORIZATION=Basic ${c}`,
+      (c) => `AUTHORIZATION: BASIC ${c}`,
+      (c) => `x\\nAuthorization: Basic ${c}`,
+      (c) => `x\\rAuthorization: Basic ${c}`,
+      (c) => `x\\tAuthorization: Basic ${c}`,
+      (c) => `x\\u000aAuthorization: Basic ${c}`,
+      (c) => `a%0aAuthorization: Basic ${c}`,
+    ];
+    for (const credential of [
+      basic,
+      "dXNlcjpwYXNzd29yZA==",
+      // Base64 of letters only.
+      "YnhveTpR" + "VkhzSXZvZUxz",
+      "deploy:s3cretPassword",
+    ]) {
+      for (const form of forms) {
+        const input = form(credential);
+        expect(redact(input), input).toBe(form("[REDACTED]"));
+      }
+    }
+  });
+
+  it("redacts a Basic credential longer than 512 characters whole", () => {
+    const value = `${"A1b2C3".repeat(200)}tail9`;
+    expect(redact(`Authorization: Basic ${value}`)).toBe("Authorization: Basic [REDACTED]");
+  });
+
+  it("a value after Basic or Token does not hide the header that starts inside or after it", () => {
+    expect(redact(`Authorization: Basic authorization: Basic ${basic}`)).toBe(
+      "Authorization: Basic [REDACTED] Basic [REDACTED]",
+    );
+    expect(
+      redact(`Authorization: Basic YOUR_CREDENTIALS_HERE then Authorization: Basic ${basic}`),
+    ).toBe("Authorization: Basic YOUR_CREDENTIALS_HERE then Authorization: Basic [REDACTED]");
+    for (const input of [
+      `Authorization: Token a1_authorization: Basic ${basic}`,
+      `Authorization: Token a1_authorization: Token ${basic}`,
+    ]) {
+      expect(redact(input), input).not.toContain(basic);
+    }
+  });
+
+  it("redacts only the password in a URL and keeps the scheme, user and host", () => {
+    const urls: [string, string][] = [
+      [
+        "postgres://admin:s3cretPassw0rd@db.internal:5432/app",
+        "postgres://admin:[REDACTED]@db.internal:5432/app",
+      ],
+      ["redis://:hunter2pass@cache:6379/0", "redis://:[REDACTED]@cache:6379/0"],
+      ["postgres://app:p@ss@db/app", "postgres://app:[REDACTED]@db/app"],
+      [
+        "postgres://a:s3cretone@h1,postgres://b:s3crettwo@h2",
+        "postgres://a:[REDACTED]@h1,postgres://b:[REDACTED]@h2",
+      ],
+    ];
+    for (const [input, want] of urls) {
+      expect(redact(input), input).toBe(want);
+      for (let levels = 0; levels <= 4; levels += 1) {
+        const nested = nest(`see\n${input}`, levels);
+        expect(redact(nested), nested).toBe(nest(`see\n${want}`, levels));
+      }
+    }
+  });
+
+  it("redacts live and test sk_ and rk_ keys, whatever text surrounds them", () => {
+    const body = "A1b2C3d4E5f6G7h8J9k0";
+    const contexts: ((key: string) => string)[] = [
+      (k) => k,
+      (k) => `use ${k} here`,
+      (k) => `"${k}"`,
+      (k) => `'${k}'`,
+      (k) => `a\\n${k}`,
+      (k) => `a%3D${k}`,
+      (k) => `a%3d${k}`,
+      (k) => `\\u003d${k}`,
+      (k) => `KEY_${k}`,
+    ];
+    for (const prefix of ["sk", "rk"]) {
+      for (const mode of ["live", "test"]) {
+        const key = stripe(prefix, mode, body);
+        for (const context of contexts) {
+          expect(redact(context(key)), context("KEY")).toBe(context("[REDACTED]"));
+        }
+        const short = stripe(prefix, mode, body.slice(1));
+        expect(redact(short), short).toBe(short);
+      }
+    }
+  });
+
+  it("the new rules do not expose a secret that was already redacted", () => {
+    for (const input of [
+      'access_key: password="hunter2hunter2"',
+      'private_key: token="hunter2hunter2"',
+      `${stripe("sk", "live", "A1b2C3d4E5f6G7h8J9k0")}password=hunter2hunter2`,
+      "postgres://a:b@h password=hunter2hunter2",
+      `Authorization: Basic ${basic} password=hunter2hunter2`,
+      "Secret access key: password=hunter2hunter2",
+      `Secret access key: ${awsKey} password=hunter2hunter2`,
+      `${awsId},${awsKey} password=hunter2hunter2`,
+      `${awsTempId} password=hunter2hunter2`,
+    ]) {
+      expect(redact(input), input).not.toContain("hunter2");
+    }
+  });
+
+  it("keeps prose, placeholders, plain URLs and names that only look like these credentials", () => {
+    for (const input of [
+      "the secret key is stored in vault",
+      "the secret access key is stored in vault",
+      "Secret access key: ask Anna for it",
+      "AWS Secret Access Key [None]:",
+      `Secret access key: ${"a".repeat(39)}`,
+      `Secret access key: ${"a".repeat(41)}`,
+      "<SecretAccessKey>changeme</SecretAccessKey>",
+      "my secret access key is wrong",
+      "Access key ID,Secret access key",
+      `${awsTempId},${"a".repeat(39)}`,
+      `${awsTempId},${"a".repeat(41)}`,
+      `${awsTempId} was rotated on Monday`,
+      "secret_keyboard=abcdefgh",
+      "primary_key: customer_id",
+      "Authorization: Basic authentication is weak",
+      "Authorization: Basic Authentication is weak",
+      "Authorization: Basic YOUR_CREDENTIALS_HERE",
+      "Authorization: Basic $CREDS",
+      "Authorization: Basic <credentials>",
+      "Authorization: Basic\nSomething happened here",
+      "xauthorization: basic dXNlcjpzM2NyZXRwYXNz",
+      "ssh://git@github.com:22/org/repo",
+      "git@github.com:org/repo.git",
+      "http://example.com:8080/path@v2",
+      "https://user@host/path",
+      "http://localhost:3000?email=a@b.com",
+      "the Stripe sk_live_ key goes in the vault",
+      "risk_test_validateEverythingHere",
+      `task_test_${"abcdefghijklmnopqrstuvwxyz"}`,
+      stripe("SK", "LIVE", "ABCDEFGHIJKLMNOPQRSTUVWX"),
+      // Publishable, not secret.
+      stripe("pk", "live", "A1b2C3d4E5f6G7h8J9k0"),
+    ]) {
+      expect(redact(input), input).toBe(input);
+    }
+  });
+
+  it("returns long repeated prefixes that hold no credential unchanged", () => {
+    // A pattern that rescans the rest of the text from each prefix runs past the test timeout.
+    const repeated = [
+      "a.",
+      "a://",
+      "a://a:",
+      "secret",
+      "secret-a",
+      "access_key ",
+      "sk_live_",
+      "secret access key ",
+      "secret access key [",
+      "secret access key is ",
+      awsTempId,
+      `${awsTempId},`,
+    ].map((unit): [string, string] => [unit, unit.repeat(Math.ceil(110_000 / unit.length))]);
+    repeated.push(["Authorization: Basic aaa…", `Authorization: Basic ${"a".repeat(200_000)}`]);
+    for (const [name, input] of repeated) {
+      expect(redact(input) === input, name).toBe(true);
+    }
+  });
+});

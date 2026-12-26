@@ -314,6 +314,22 @@ describe("kemory tools", () => {
     expect(warnings(fakeApi)).toEqual([]);
   });
 
+  it.each([
+    ["no detail", {}],
+    ["an empty suggested list", { detail: { requested: "user:pref", suggested: [] } }],
+  ])("store reports a 409 with %s as a failed request", async (_case, body) => {
+    const { factory } = setup();
+    fake.on("POST", MEMORIES_PATH, { status: 409, body });
+    const store = toolsFor(factory).kemory_store;
+
+    const reply = await store?.execute("call-1", { content: "x", namespace: "user:pref" });
+
+    expect(reply?.content[0]?.text).toBe(
+      "Kemory request failed (http 409); memory is unavailable right now.",
+    );
+    expect(reply?.details).toEqual({ error: "http", status: 409 });
+  });
+
   it("forget deletes by id and reports a 404 as not found", async () => {
     const { factory } = setup();
     const forget = toolsFor(factory).kemory_forget;

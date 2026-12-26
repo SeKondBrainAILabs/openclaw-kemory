@@ -57,16 +57,18 @@ const USER_FLAG = new RegExp(
   "g",
 );
 
+// matchAll works on a copy of the regex, so sharing this one carries no lastIndex between calls.
+const EVERY_CREDENTIAL = new RegExp(CREDENTIAL_PATTERN.source, "gi");
+
 /** Replaces credentials in free text with [REDACTED]. */
 export function redact(text: string): string {
   const spans: [number, number][] = [];
-  // A new RegExp per call: a shared /g regex would carry lastIndex between calls.
-  for (const match of text.matchAll(new RegExp(CREDENTIAL_PATTERN.source, "gi"))) {
+  for (const match of text.matchAll(EVERY_CREDENTIAL)) {
     spans.push([match.index, match.index + match[0].length]);
   }
   for (const match of text.matchAll(USER_FLAG)) {
-    // Exactly one group matches, and it always ends the match.
-    const password = match.slice(1).find((group) => group !== undefined) ?? "";
+    // Exactly one group matches, and it always ends the match; join reads the others as "".
+    const password = match.slice(1).join("");
     const end = match.index + match[0].length;
     spans.push([end - password.length, end]);
   }

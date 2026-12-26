@@ -1,6 +1,35 @@
 import { describe, expect, it } from "vitest";
 import { redact } from "../../src/capture/redact.js";
 
+const keywords = [
+  "api_key",
+  "api-key",
+  "apikey",
+  "api_token",
+  "api-token",
+  "apitoken",
+  "access_token",
+  "access-token",
+  "accesstoken",
+  "auth_token",
+  "auth-token",
+  "authtoken",
+  "token",
+  "secret",
+  "password",
+  "passwd",
+  "pwd",
+];
+
+/** `text` as the value of a JSON string, `levels` times over. */
+function nest(text: string, levels: number): string {
+  let out = text;
+  for (let level = 0; level < levels; level += 1) {
+    out = JSON.stringify({ m: out });
+  }
+  return out;
+}
+
 describe("redact", () => {
   it("keeps prose and removes credentials", () => {
     const cases: [string, string][] = [
@@ -78,25 +107,6 @@ describe("redact", () => {
   });
 
   it("redacts every keyword under every key quoting and separator (table built from the keyword list)", () => {
-    const keywords = [
-      "api_key",
-      "api-key",
-      "apikey",
-      "api_token",
-      "api-token",
-      "apitoken",
-      "access_token",
-      "access-token",
-      "accesstoken",
-      "auth_token",
-      "auth-token",
-      "authtoken",
-      "token",
-      "secret",
-      "password",
-      "passwd",
-      "pwd",
-    ];
     const quotes = ["", '"', "'", '\\"'];
     const separators = [":", "=", ": ", " = ", " : "];
     const value = "abcdef123456";
@@ -125,26 +135,6 @@ describe("redact", () => {
 });
 
 describe("redact credential shapes", () => {
-  const keywords = [
-    "api_key",
-    "api-key",
-    "apikey",
-    "api_token",
-    "api-token",
-    "apitoken",
-    "access_token",
-    "access-token",
-    "accesstoken",
-    "auth_token",
-    "auth-token",
-    "authtoken",
-    "token",
-    "secret",
-    "password",
-    "passwd",
-    "pwd",
-  ];
-
   it.each(keywords)("redacts a value assigned to %s", (keyword) => {
     expect(redact(`${keyword}=abcdef123456`)).toBe("[REDACTED]");
     expect(redact(`${keyword}: abcdef123456`)).toBe("[REDACTED]");
@@ -213,5 +203,61 @@ describe("redact credential shapes", () => {
   it("redacts a private key header without the RSA qualifier", () => {
     expect(redact("-----BEGIN PRIVATE KEY-----")).toBe("[REDACTED]");
     expect(redact("-----BEGIN OPENSSH PRIVATE KEY-----")).toBe("[REDACTED]");
+  });
+});
+
+describe("redact nested JSON", () => {
+  const value = "hunter22secret";
+
+  it("redacts a secret in JSON nested 0 to 4 further levels, for every keyword", () => {
+    const shapes: ((keyword: string) => string)[] = [
+      (keyword) => JSON.stringify({ [keyword]: value }),
+      (keyword) => JSON.stringify({ m: `${keyword}="${value}"` }),
+      (keyword) => JSON.stringify({ m: `${keyword}:\n ${value}` }),
+      (keyword) => JSON.stringify({ m: `${keyword}:\r\n\t${value}` }),
+      (keyword) => JSON.stringify({ m: `"${keyword}" => "${value}"` }),
+      (keyword) => JSON.stringify({ m: `'${keyword}' => '${value}'` }),
+      (keyword) => JSON.stringify({ [keyword]: `Bearer ${value}` }),
+      (keyword) => JSON.stringify({ [keyword]: value }, null, 2),
+    ];
+    for (const keyword of keywords) {
+      for (const shape of shapes) {
+        for (let levels = 0; levels <= 4; levels += 1) {
+          const input = nest(shape(keyword), levels);
+          const out = redact(input);
+          expect(out, input).not.toContain(value);
+          expect(out, input).toContain("[REDACTED]");
+        }
+      }
+    }
+  });
+
+  it("keeps the text around a nested secret", () => {
+    const input = nest(JSON.stringify({ password: value, x: "keep" }), 2);
+    expect(redact(input)).toBe(
+      String.raw`{"m":"{\"m\":\"{\\\"[REDACTED]",\\\"x\\\":\\\"keep\\\"}\"}"}`,
+    );
+  });
+
+  it("does not let an escaped name hide the assignment after it", () => {
+    for (let levels = 0; levels <= 4; levels += 1) {
+      const input = nest(JSON.stringify({ m: `secret:\n  db_password: ${value}` }), levels);
+      expect(redact(input), input).not.toContain(value);
+    }
+  });
+
+  it("keeps nested text that assigns no secret", () => {
+    const cases: [string, number][] = [
+      ['the "token": it is important here', 5],
+      ["we need a token\nfor this", 5],
+      ["token count\n= 12", 5],
+      [JSON.stringify({ token: "", x: "keepme" }), 2],
+    ];
+    for (const [text, deepest] of cases) {
+      for (let levels = 0; levels <= deepest; levels += 1) {
+        const input = nest(text, levels);
+        expect(redact(input), input).toBe(input);
+      }
+    }
   });
 });

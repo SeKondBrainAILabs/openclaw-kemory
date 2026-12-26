@@ -538,3 +538,74 @@ describe("redact Authorization: Token", () => {
     expect(redact(input)).toBe(input);
   });
 });
+
+describe("redact: current API key formats", () => {
+  // Placeholder values in the shape of real keys, joined at run time so no complete key literal
+  // sits in the repository.
+  const BODY = "A1b2C3d4E5f6G7h8J9k0L1m2N3p4Q5r6";
+  const FINE_GRAINED = ["github", "_pat_", BODY, "_", BODY].join("");
+  const keys: [string, string][] = [
+    ["OpenAI project key", ["sk-", "proj-", BODY].join("")],
+    ["OpenAI service-account key", ["sk-", "svcacct-", BODY].join("")],
+    ["Anthropic API key", ["sk-", "ant-api03-", BODY].join("")],
+    ["GitHub fine-grained token", FINE_GRAINED],
+  ];
+
+  it.each(keys)("removes a %s pasted into a prompt", (_name, key) => {
+    const out = redact(`please use ${key} for the deploy`);
+    expect(out).not.toContain(BODY);
+    expect(out).toBe("please use [REDACTED] for the deploy");
+  });
+
+  it.each(keys)("removes only the %s, whatever text surrounds it", (_name, key) => {
+    const contexts: ((k: string) => string)[] = [
+      (k) => k,
+      (k) => `(${k}).`,
+      (k) => `"${k}"`,
+      (k) => `\`${k}\``,
+      (k) => `${k},${k}`,
+      (k) => `a\n${k}\nb`,
+      // The escape ends in a letter, so there is no word boundary before the key.
+      (k) => JSON.stringify(`a\n${k}\tb`),
+      (k) => JSON.stringify({ m: JSON.stringify({ m: `a\r${k}` }) }),
+      (k) => `\\u003d${k}`,
+      (k) => `https://example.com/?q=a%3D${k}&b=1`,
+    ];
+    for (const context of contexts) {
+      expect(redact(context(key)), context("KEY")).toBe(context("[REDACTED]"));
+    }
+  });
+
+  it("removes a dashed sk- key from sixteen characters after sk-", () => {
+    expect(redact("sk-proj-abcdefghijk")).toBe("[REDACTED]");
+    expect(redact("sk-proj-abcdefghij")).toBe("sk-proj-abcdefghij");
+  });
+
+  it("does not let a key or a dashed sk- name hide the secret after it", () => {
+    const cases: [string, string][] = [
+      ["sk-prod-db-password: hunter2hunter2", "hunter2"],
+      [`sk-${"a".repeat(16)}-token=supersecretvalue`, "supersecret"],
+      [`sk-build-key-eyJ${"h".repeat(12)}.${"p".repeat(12)}.${"SIG".repeat(4)}`, "SIG"],
+      [`${FINE_GRAINED}password=hunter2hunter2`, "hunter2"],
+      [`${FINE_GRAINED}bearer abcdefgh12345678`, "abcdefgh"],
+    ];
+    for (const [input, secret] of cases) {
+      expect(redact(input), input).not.toContain(secret);
+    }
+  });
+
+  it("keeps names that only look like a dashed sk- key or a GitHub token", () => {
+    const pat = (first: number, second: number) =>
+      ["github", "_pat_", "a".repeat(first), "_", "b".repeat(second)].join("");
+    for (const input of [
+      "multi-task-learning-pipeline-tuning",
+      "check the disk-space-monitoring-dashboard",
+      "github_pat_expiry_warning_threshold",
+      pat(22, 59).toUpperCase(),
+      pat(15, 59),
+      pat(22, 31),
+    ]) {
+      expect(redact(input), input).toBe(input);
+    }
+  });
+});

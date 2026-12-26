@@ -215,3 +215,90 @@ describe("redact credential shapes", () => {
     expect(redact("-----BEGIN OPENSSH PRIVATE KEY-----")).toBe("[REDACTED]");
   });
 });
+
+describe("redact Authorization: Token", () => {
+  // Joined at run time so no complete token literal sits in the repository.
+  const token = "9944b09199c6" + "2bcf9418ad84" + "6dd0e4bbdfc6ee4b";
+
+  it("redacts only the value in an Authorization: Token header, in every header form", () => {
+    const lines = [
+      `Authorization: Token ${token}`,
+      `-H 'Authorization: token ${token}'`,
+      `{"Authorization": "Token ${token}"}`,
+      // JSON-escaped: one and three literal backslashes before each quote.
+      `{\\"Authorization\\": \\"Token ${token}\\"}`,
+      `{\\\\\\"Authorization\\\\\\": \\\\\\"Token ${token}\\\\\\"}`,
+      `conn.setRequestProperty("Authorization", "Token ${token}")`,
+      `Proxy-Authorization: Token ${token}`,
+      `proxy_set_header Authorization "Token ${token}";`,
+      `{'Authorization' => 'Token ${token}'}`,
+      `headers['Authorization'] = 'Token ${token}'`,
+      `HTTP_AUTHORIZATION=Token ${token}`,
+      `AUTHORIZATION: TOKEN ${token}`,
+      // A literal backslash and n, and a percent-escaped line break.
+      `x\\nAuthorization: Token ${token}`,
+      `a%0aAuthorization: Token ${token}`,
+    ];
+    for (const line of lines) {
+      expect(redact(line), line).toBe(line.replace(token, "[REDACTED]"));
+    }
+  });
+
+  it("redacts Authorization: Token values that are not hex", () => {
+    for (const value of [
+      "YnhveTpR" + "VkhzSXZvZUxz",
+      "admin:" + "hunterhunter",
+      "abcdefghijklmnop" + "==",
+      "abc" + "123",
+    ]) {
+      expect(redact(`Authorization: Token ${value}`), value).toBe(
+        "Authorization: Token [REDACTED]",
+      );
+    }
+  });
+
+  it("redacts a long Authorization: Token value whole", () => {
+    const value = `${"A1b2C3".repeat(100)}tail9`;
+    expect(redact(`Authorization: Token ${value}`)).toBe("Authorization: Token [REDACTED]");
+  });
+
+  it("redacts both an Authorization: Token value and the secret after it", () => {
+    expect(redact(`Authorization: Token ${token} password=hunter2hunter2`)).toBe(
+      "Authorization: Token [REDACTED] [REDACTED]",
+    );
+    expect(redact("Authorization: Token token=ab:cdefghijkl")).toBe(
+      "Authorization: Token [REDACTED]",
+    );
+  });
+
+  it("finds an Authorization: Token header right after a value it refused", () => {
+    expect(redact(`Authorization: Token proxy-authorization: Token ${token}`)).toBe(
+      "Authorization: Token proxy-authorization: Token [REDACTED]",
+    );
+  });
+
+  it("keeps Token prose, placeholders and a five-character value", () => {
+    for (const input of [
+      "Authorization: token expired",
+      "Authorization: Token expired: sign in again",
+      "Authorization: token missing/invalid",
+      "Authorization: Token Authentication is off",
+      "Authorization: Token $API_TOKEN1",
+      "Authorization: Token <token1>",
+      "Authorization: Token {token1}",
+      'headers={"Authorization": f"Token {token1}"}',
+      "Authorization: Token YOUR_TOKEN_HERE",
+      "Authorization: token\nabcdef123456 is the build",
+      "Authorization: Token abc12",
+      // Capitals before lower case do not count as a credential shape.
+      "Authorization: Token ABCdef",
+    ]) {
+      expect(redact(input), input).toBe(input);
+    }
+  });
+
+  it("keeps a 200,000-letter lower-case word after Authorization: Token", () => {
+    const input = `Authorization: Token ${"a".repeat(200_000)}`;
+    expect(redact(input)).toBe(input);
+  });
+});

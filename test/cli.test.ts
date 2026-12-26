@@ -122,6 +122,16 @@ describe("statusLines", () => {
     expect(slow[0]).toBe("source: cli-login");
   });
 
+  it.each([
+    ["no org_name", { email: "ada@example.com" }],
+    ["an empty org_name", { email: "ada@example.com", org_name: "" }],
+  ])("prints the account email alone when /api/v1/me has %s", async (_case, body) => {
+    login();
+    fake.on("GET", "/api/v1/me", { body });
+
+    expect((await statusLines(depsFor())).at(-1)).toBe("account: ada@example.com");
+  });
+
   it("reports a sign-in that fails on its own instead of throwing", async () => {
     login({ expires_at: Date.now() / 1000 + 30, issuer: "http://127.0.0.1:1" });
 

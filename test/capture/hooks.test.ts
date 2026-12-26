@@ -789,3 +789,86 @@ describe("capture mark across session ends", () => {
     expect(warnings(fakeApi)).toHaveLength(0);
   });
 });
+
+describe("capture when hooks for one session overlap", () => {
+  const END_CTX = { agentId: "main", sessionId: "s1", sessionKey: SESSION_KEY };
+
+  /**
+   * Starts the nth hook call while the nth POST is in flight: the fake runs its route when the
+   * request arrives, before it answers, so the overlap does not depend on timing.
+   */
+  function duringPosts(...steps: (() => Promise<unknown>)[]) {
+    const started: Promise<unknown>[] = [];
+    fake.on("POST", MEMORIES_PATH, () => {
+      const step = steps[started.length];
+      if (step) started.push(step());
+      return { status: 201, body: { memory_id: "m1" }, delayMs: 50 };
+    });
+    return {
+      async settled() {
+        // A step can start another one, and for...of also visits what is pushed meanwhile.
+        for (const call of started) await call;
+        expect(started).toHaveLength(steps.length);
+      },
+    };
+  }
+
+  function endSession(fakeApi: FakeApi, reason: string) {
+    return fakeApi.runHook(
+      "session_end",
+      { sessionId: "s1", sessionKey: SESSION_KEY, messageCount: 4, reason },
+      END_CTX,
+    );
+  }
+
+  it("a turn that ends during the session_end flush stays pending and is sent at shutdown", async () => {
+    const fakeApi = setup();
+    await endTurn(fakeApi, owned("a", "b"));
+    const overlap = duringPosts(() => endTurn(fakeApi, owned("a", "b", "c", "d")));
+
+    await endSession(fakeApi, "shutdown");
+    await overlap.settled();
+    expect(posts()).toHaveLength(1);
+    expect(sentContent()).toMatch(/- a\n- b$/);
+
+    await fakeApi.runHook("gateway_stop", {}, {});
+
+    expect(posts()).toHaveLength(2);
+    expect(sentContent(1)).toContain("turns 3-4");
+    expect(sentContent(1)).toMatch(/\n\n- c\n- d$/);
+  });
+
+  it("a third turn waits for the second one, which itself waited for the first", async () => {
+    const fakeApi = setup();
+    const six = owned("a", "b", "c", "d", "e", "f");
+    const overlap = duringPosts(
+      () => endTurn(fakeApi, six),
+      () => endTurn(fakeApi, six),
+    );
+
+    await endTurn(fakeApi, owned("a", "b", "c"));
+    await overlap.settled();
+
+    expect(posts()).toHaveLength(2);
+    expect(sentContent(0)).toMatch(/\n\n- a\n- b\n- c$/);
+    expect(sentContent(1)).toMatch(/\n\n- d\n- e\n- f$/);
+  });
+
+  it("a turn waits for an earlier one that was queued behind a session_end mark removal", async () => {
+    const fakeApi = setup();
+    await endTurn(fakeApi, owned("a", "b"));
+    const next = owned("n1", "n2", "n3");
+    const nextCtx = { ...OWNER_CTX, sessionId: "s2" };
+    const overlap = duringPosts(
+      () => endTurn(fakeApi, next, nextCtx),
+      () => endTurn(fakeApi, next, nextCtx),
+    );
+
+    await endSession(fakeApi, "reset");
+    await overlap.settled();
+
+    expect(posts()).toHaveLength(2);
+    expect(sentContent(0)).toMatch(/\n\n- a\n- b$/);
+    expect(sentContent(1)).toMatch(/\n\n- n1\n- n2\n- n3$/);
+  });
+});

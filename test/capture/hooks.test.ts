@@ -781,6 +781,18 @@ describe("capture mark across session ends", () => {
     }
   });
 
+  it("a turn with no agent id or channel says channel unknown, and a reset after a restart removes its mark", async () => {
+    const noIds = { ...OWNER_CTX, agentId: undefined, channel: undefined };
+    await endTurn(setup(), owned("a", "b", "c"), noIds);
+    expect(sentContent()).toContain("\n\nchannel: unknown\n\n");
+    expect(markExists("")).toBe(true);
+
+    // A second registration has nothing pending, so only the hook context can name the mark.
+    await endSession(setup(), "reset", SESSION_KEY, { ...END_CTX, agentId: undefined });
+
+    expect(markExists("")).toBe(false);
+  });
+
   it("a missing mark is not logged", async () => {
     const fakeApi = setup();
 

@@ -41,10 +41,10 @@ export function fingerprint(prompt: string): string {
 }
 
 /**
- * Index of the first prompt not yet stored. The stored position is trusted while the
- * prompt there still matches; when compaction has rewritten the history, the newest
- * stored prompt is searched for instead. A repeated short prompt ("yes") is told apart
- * by also matching the stored prompt before it.
+ * Index of the first prompt not yet stored. The newest stored prompt is searched for from
+ * the stored position back: compaction only drops prompts from the front, so it is never
+ * after that position. A rewound mark (position 0) searches the whole history. A repeated
+ * short prompt ("yes") is told apart by also matching the stored prompt before it.
  */
 export function newPromptStart(prompts: string[], state: CaptureState | null): number {
   if (!state || state.recent.length === 0) return 0;
@@ -52,9 +52,9 @@ export function newPromptStart(prompts: string[], state: CaptureState | null): n
   const before = state.recent.length >= 2 ? state.recent[state.recent.length - 2] : undefined;
 
   const at = state.captured_turns;
-  if (at > 0 && at <= prompts.length && fingerprint(prompts[at - 1] ?? "") === last) return at;
+  const end = at > 0 ? Math.min(at, prompts.length) : prompts.length;
 
-  for (let i = prompts.length - 1; i >= 0; i--) {
+  for (let i = end - 1; i >= 0; i--) {
     if (fingerprint(prompts[i] ?? "") !== last) continue;
     if (i === 0 || before === undefined || fingerprint(prompts[i - 1] ?? "") === before) {
       return i + 1;

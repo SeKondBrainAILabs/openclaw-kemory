@@ -46,13 +46,16 @@ afterEach(async () => {
   await fake.close();
 });
 
-function setup(raw: Record<string, unknown> = {}): { fakeApi: FakeApi; factory: Factory } {
+function setup(
+  raw: Record<string, unknown> = {},
+  overrides: Partial<PluginDeps> = {},
+): { fakeApi: FakeApi; factory: Factory } {
   const fakeApi = createFakeApi();
   const config = parseConfig({ baseUrl: fake.url, apiKey: "test-key-123456", ...raw }, {});
   const log = createLog(fakeApi.api.logger, { debug: true });
   const auth = createAuthProvider(config, { log, home: home.home });
   const client = createKemoryClient(auth, { version: VERSION });
-  const deps: PluginDeps = { config, client, auth, log, home: home.home };
+  const deps: PluginDeps = { config, client, auth, log, home: home.home, ...overrides };
   registerTools(fakeApi.api, deps);
   return { fakeApi, factory: fakeApi.tools[0]?.tool as Factory };
 }
@@ -392,6 +395,25 @@ describe("kemory tools", () => {
 
     const failures = warnings(fakeApi).map((l) => l.msg);
     expect(failures.some((m) => m.startsWith("kemory: tool failed:"))).toBe(true);
+  });
+
+  it("an error that is not a KemoryError gets the generic failure reply and never throws", async () => {
+    // The real client only rejects with KemoryError, so a stand-in is needed.
+    const client: PluginDeps["client"] = {
+      request: () => Promise.reject(new TypeError("unexpected")),
+    };
+    const { fakeApi, factory } = setup({}, { client });
+
+    const reply = await toolsFor(factory).kemory_profile?.execute("call-1", {});
+
+    expect(reply?.content).toEqual([
+      {
+        type: "text",
+        text: "Kemory request failed (error); memory is unavailable right now.",
+      },
+    ]);
+    expect(reply?.details).toEqual({ error: "error" });
+    expect(warnings(fakeApi).map((l) => l.msg)).toEqual(["kemory: tool failed: unexpected"]);
   });
 
   it("every tool gives up at requestTimeoutMs", async () => {

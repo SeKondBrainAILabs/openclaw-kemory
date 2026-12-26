@@ -247,6 +247,23 @@ describe("client.request", () => {
     expect(err.kind).toBe("network");
   });
 
+  it("a plain error from auth.resolve rejects with kind network and sends no request", async () => {
+    const auth: AuthProvider = {
+      resolve: async () => {
+        throw new TypeError("fetch failed");
+      },
+      refreshAfter401: async () => null,
+    };
+
+    const err = await failure(
+      createKemoryClient(auth, { version: VERSION }).request("GET", "/p", { timeoutMs: 2000 }),
+    );
+
+    expect(err.kind).toBe("network");
+    expect(err.message).toBe("kemory network: GET /p");
+    expect(fake.requests).toHaveLength(0);
+  });
+
   it("no credential rejects with kind not_signed_in and sends no request", async () => {
     const client = clientFor({});
 

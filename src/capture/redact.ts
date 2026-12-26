@@ -72,6 +72,13 @@ const EVERY_NESTED = new RegExp(NESTED_ASSIGNMENT.source, "gi");
 // The end of an escape: \n, \r, \t or \uXXXX from JSON, or a percent-escape. Its last character
 // can be a letter, so (?<![a-z]) alone would refuse a header name that follows it.
 const AFTER_ESCAPE = String.raw`(?<=\\[nrt])|(?<=\\u[0-9a-f]{4})|(?<=%[0-9a-f]{2})`;
+// SK_DASHED and GITHUB_PAT are kemory-cli internal/hook/redact.go's skDashed and githubPAT.
+// sk- keys with '-' or '_' after the prefix (OpenAI project and service-account, Anthropic). As a
+// branch it would take the start of a JWT joined to an sk- name and leave the rest in clear.
+const SK_DASHED = new RegExp(String.raw`(?:\b|${AFTER_ESCAPE})sk-[a-z0-9_-]{16,}`, "gi");
+// GitHub fine-grained tokens. As a branch it would take a 'Bearer' glued to the token and leave the
+// value after it in clear. Case-sensitive, so GITHUB_PAT_ names stay.
+const GITHUB_PAT = /github_pat_[A-Za-z0-9]{16,}_[A-Za-z0-9]{32,}/g;
 // An Authorization header up to its scheme word, also as HTTP_AUTHORIZATION or
 // Proxy-Authorization. The name may be quoted, with backslashes in nested JSON, and the separator
 // is ':', '=', '=>', ',' after a quoted name, or blanks before a quote. A match never crosses a
@@ -99,6 +106,9 @@ export function redact(text: string): string {
     const password = match.slice(1).join("");
     const end = match.index + match[0].length;
     spans.push([end - password.length, end]);
+  }
+  for (const match of [...text.matchAll(SK_DASHED), ...text.matchAll(GITHUB_PAT)]) {
+    spans.push([match.index, match.index + match[0].length]);
   }
   // exec, not matchAll, so lastIndex can move back. A new RegExp per call: a shared one would carry
   // lastIndex between calls.

@@ -1,5 +1,5 @@
 // CREDENTIAL_PATTERN is shared with kemory-cli internal/hook/redact.go; keep the two in step.
-// AUTH_HEADER and AUTH_TOKEN come from kemory-plugin plugin/scripts/redact.py.
+// AUTH_HEADER and the Authorization: Token rule come from kemory-plugin plugin/scripts/redact.py.
 // This file added an optional quote and backslash after the keyword and an optional backslash
 // before the value, so "api_key": "..." and escaped JSON are caught, and an optional "Bearer "
 // before the value, so {"token": "Bearer ..."} is still redacted whole; kemory-cli
@@ -11,12 +11,25 @@
 // NESTED_ASSIGNMENT below, not by a wider separator here: in 'secret:\n  db_password: ...' a wider
 // one takes 'db_password:' as the value of 'secret' and leaves the password in clear.
 // USER_FLAG below follows kemory-plugin plugin/scripts/redact.py.
-const CREDENTIAL_PATTERN =
-  /(bearer\s+[\w\-.]{8,}|(?:api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd)\\?["']?\s*[:=]>?\s*\\?["']?(?:bearer\s+)?[^\s"',;}]{6,}|sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|-----BEGIN[^-]+PRIVATE KEY-----)/;
+// KEY_NAME, STRIPE_KEY, URL_PASSWORD and the Authorization: Basic rule follow kemory-cli
+// internal/hook/redact.go (secretKeyword, stripeKey, urlPassword, authBasic). The Basic rule goes
+// further here: its value has no upper cap, where kemory-cli stops at 512 characters and leaves the
+// tail, and the next header is also looked for inside a value that was redacted. kemory-cli does not
+// have the AWS_SECRET rule.
 
+// An assignment and its value, after a name: as written, and in nested JSON.
+const PLAIN_SEPARATOR = String.raw`\\?["']?\s*[:=]>?\s*\\?["']?`;
 // The caps on backslashes and whitespace bound the scan.
-const NESTED_ASSIGNMENT =
-  /(?:api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd)\\{0,32}["']?(?:\s|\\{1,32}[nrt]){0,256}[:=]>?(?:\s|\\{1,32}[nrt]){0,256}\\{0,32}["']?(?:bearer\s+)?[^\s"',;}]{6,}/;
+const NESTED_SEPARATOR = String.raw`\\{0,32}["']?(?:\s|\\{1,32}[nrt]){0,256}[:=]>?(?:\s|\\{1,32}[nrt]){0,256}\\{0,32}["']?`;
+const VALUE = String.raw`(?:bearer\s+)?[^\s"',;}]{6,}`;
+
+const CREDENTIAL_PATTERN = new RegExp(
+  String.raw`(bearer\s+[\w\-.]{8,}|(?:api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd)${PLAIN_SEPARATOR}${VALUE}|sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|-----BEGIN[^-]+PRIVATE KEY-----)`,
+);
+
+const NESTED_ASSIGNMENT = new RegExp(
+  `(?:api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd)${NESTED_SEPARATOR}${VALUE}`,
+);
 
 // The password in a user:password argument of -u, -U, --user or --proxy-user (curl and the like), on
 // any command: aliases, $CURL and prose leak it too. The flag ends a short cluster (-sSu), takes
@@ -84,13 +97,42 @@ const GITHUB_PAT = /github_pat_[A-Za-z0-9]{16,}_[A-Za-z0-9]{32,}/g;
 // is ':', '=', '=>', ',' after a quoted name, or blanks before a quote. A match never crosses a
 // line.
 const AUTH_HEADER = String.raw`(?:(?<![a-z])|${AFTER_ESCAPE})authorization(?:\\{0,32}["']?\]?[ \t]{0,16}[:=]>?|\\{0,32}["'][ \t]{0,16},|[ \t]{1,16}(?=\\{0,32}["']))[ \t]{0,16}\\{0,32}["']?`;
-// Group 1 is the value, the only part redacted. It may not start with $, < or {, which mark a
-// placeholder. The final {5,} is uncapped so that no tail of a long value is left in clear.
-const AUTH_TOKEN = String.raw`${AUTH_HEADER}token[ \t]{1,16}([^\s"'\\,;$<{][^\s"'\\,;]{5,})`;
+// What follows the scheme word. Group 1 is the value, the only part redacted. It may not start
+// with $, < or {, which mark a placeholder. The final {5,} is uncapped so that no tail of a long
+// value is left in clear.
+const AUTH_VALUE = String.raw`[ \t]{1,16}([^\s"'\\,;$<{][^\s"'\\,;]{5,})`;
 // "token" also starts ordinary sentences, so a value counts only with a digit, '=', a ':' with
 // more after it, or a lower-case letter followed later by an upper-case one. No i flag: under it
 // the last rule would match any two letters. It is anchored to stay linear on a long word.
 const TOKEN_SHAPE = /[0-9=]|:.|^[^a-z]*[a-z][^A-Z]*[A-Z]/s;
+// The same for "basic", which also takes the characters of base64 and of a plain user:password.
+const BASIC_SHAPE = /[0-9+/=:@!#%&*]|^[^a-z]*[a-z][^A-Z]*[A-Z]/s;
+const AUTH_SCHEMES: [scheme: string, shape: RegExp][] = [
+  ["token", TOKEN_SHAPE],
+  ["basic", BASIC_SHAPE],
+];
+
+// Names that end in "key": SECRET...KEY (AWS_SECRET_ACCESS_KEY), PRIVATE_KEY, ACCESS_KEY and
+// ACCOUNT_KEY. Own patterns, not more keywords in the two above: a longer match there wins the
+// leftmost match, and in 'access_key: password="..."' the password would be left in clear.
+const KEY_NAME = `(?:secret[a-z0-9_-]{0,24}?key|(?:private|access|account)[_-]?key)`;
+const KEY_ASSIGNMENT = new RegExp(`${KEY_NAME}${PLAIN_SEPARATOR}${VALUE}`, "gi");
+const NESTED_KEY_ASSIGNMENT = new RegExp(`${KEY_NAME}${NESTED_SEPARATOR}${VALUE}`, "gi");
+// An AWS secret access key where the patterns above see no assignment: after its name written with
+// blanks or with no ':' or '=' ('aws configure', console text, XML), or after its access key ID
+// (CSV, table). Only group 1, the key, is redacted; it ends the match. Its exact length of 40 keeps
+// prose out.
+const AWS_SECRET =
+  /(?:secret[ \t_-]?access[ \t_-]?key(?:[ \t]{1,16}is)?(?:[ \t]{0,16}\[[^\]\r\n]{0,64}\])?|(?:AKIA|ASIA)[A-Z0-9]{16})(?:\\[nrt]|[^A-Za-z0-9/+]){1,40}([A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=])/gi;
+// A Stripe secret or restricted key, live or test. No lower-case letter may sit right before it,
+// so risk_test_... names stay. No i flag: under it RK_LIVE_... constants would be redacted.
+const STRIPE_KEY = new RegExp(
+  `(?:(?<![a-z])|${AFTER_ESCAPE})[sr]k_(?:live|test)_[A-Za-z0-9]{20,}`,
+  "g",
+);
+// The password in scheme://user:password@host. Only group 1 is redacted; the '@' after it ends the
+// match. Every part is capped: with an uncapped scheme the scan is quadratic.
+const URL_PASSWORD = /\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:/]{0,256}:([^\s/?#]{1,256})@/gi;
 
 /** Replaces credentials in free text with [REDACTED]. */
 export function redact(text: string): string {
@@ -98,8 +140,19 @@ export function redact(text: string): string {
   // and can leave a later secret in clear, and replacing one's matches first could consume a
   // keyword that another needs. All run on the original text and their spans are merged.
   const spans: [number, number][] = [];
-  for (const match of [...text.matchAll(EVERY_CREDENTIAL), ...text.matchAll(EVERY_NESTED)]) {
-    spans.push([match.index, match.index + match[0].length]);
+  // The patterns whose whole match is redacted.
+  for (const pattern of [
+    EVERY_CREDENTIAL,
+    EVERY_NESTED,
+    SK_DASHED,
+    GITHUB_PAT,
+    STRIPE_KEY,
+    KEY_ASSIGNMENT,
+    NESTED_KEY_ASSIGNMENT,
+  ]) {
+    for (const match of text.matchAll(pattern)) {
+      spans.push([match.index, match.index + match[0].length]);
+    }
   }
   for (const match of text.matchAll(USER_FLAG)) {
     // Exactly one group matches, and it always ends the match; join reads the others as "".
@@ -107,23 +160,30 @@ export function redact(text: string): string {
     const end = match.index + match[0].length;
     spans.push([end - password.length, end]);
   }
-  for (const match of [...text.matchAll(SK_DASHED), ...text.matchAll(GITHUB_PAT)]) {
-    spans.push([match.index, match.index + match[0].length]);
+  for (const match of text.matchAll(AWS_SECRET)) {
+    const key = match[1] as string; // Safe: group 1 is part of every AWS_SECRET match.
+    const end = match.index + match[0].length;
+    spans.push([end - key.length, end]);
   }
-  // exec, not matchAll, so lastIndex can move back. A new RegExp per call: a shared one would carry
-  // lastIndex between calls.
-  const authToken = new RegExp(AUTH_TOKEN, "gi");
-  let match = authToken.exec(text);
-  while (match) {
-    const value = match[1] as string; // Safe: group 1 is part of every AUTH_TOKEN match.
-    const start = authToken.lastIndex - value.length;
-    if (TOKEN_SHAPE.test(value)) {
-      spans.push([start, authToken.lastIndex]);
-    } else {
-      // A header may start inside the refused value.
-      authToken.lastIndex = start;
+  for (const match of text.matchAll(URL_PASSWORD)) {
+    const password = match[1] as string; // Safe: group 1 is part of every URL_PASSWORD match.
+    const end = match.index + match[0].length - "@".length;
+    spans.push([end - password.length, end]);
+  }
+  for (const [scheme, shape] of AUTH_SCHEMES) {
+    // exec, not matchAll, so lastIndex can move back. A new RegExp per call: a shared one would
+    // carry lastIndex between calls.
+    const header = new RegExp(`${AUTH_HEADER}${scheme}${AUTH_VALUE}`, "gi");
+    let match = header.exec(text);
+    while (match) {
+      const value = match[1] as string; // Safe: group 1 is part of every AUTH_VALUE match.
+      const start = header.lastIndex - value.length;
+      if (shape.test(value)) spans.push([start, header.lastIndex]);
+      // A header may start inside the value, refused or not: in 'Basic authorization: Basic ...'
+      // the first value is the next header's name. A value holds no blank, so the scan stays linear.
+      header.lastIndex = start;
+      match = header.exec(text);
     }
-    match = authToken.exec(text);
   }
   spans.sort((a, b) => a[0] - b[0]);
 

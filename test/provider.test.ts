@@ -170,6 +170,18 @@ describe("provider runtime", () => {
     ]);
   });
 
+  it("search returns the first 1000 code points of long content with no ellipsis", async () => {
+    const head = "😀".repeat(1000);
+    fake.on("POST", "/api/v1/memories/search", {
+      body: { items: [{ memory_id: "m1", content: `${head}${"z".repeat(200)}` }] },
+    });
+    const provider = await open(makeDeps(), ownerAuthority());
+
+    const page = await provider.search({ query: "x" });
+
+    expect(page.hits.map((h) => h.excerpt)).toEqual([head]);
+  });
+
   it("search defaults to 5 results, clamps to 1-20 and leaves min_score out when unset", async () => {
     fake.on("POST", "/api/v1/memories/search", { body: { items: [] } });
     const provider = await open(makeDeps(), ownerAuthority());
@@ -233,6 +245,19 @@ describe("provider runtime", () => {
     await expect(
       provider.get({ reference: { providerId: "kemory", id: "broken" } }),
     ).rejects.toMatchObject({ kind: "http", status: 500 });
+  });
+
+  it.each([
+    ["missing", { memory_id: MEMORY_ID }],
+    ["null", { memory_id: MEMORY_ID, content: null }],
+    ["a number", { memory_id: MEMORY_ID, content: 7 }],
+  ])("get rejects with bad_response when the reply's content is %s", async (_, body) => {
+    fake.on("GET", `/api/v1/memories/${MEMORY_ID}`, { body });
+    const provider = await open(makeDeps(), ownerAuthority());
+
+    await expect(
+      provider.get({ reference: { providerId: "kemory", id: MEMORY_ID } }),
+    ).rejects.toMatchObject({ kind: "bad_response" });
   });
 
   it("get rejects a reference from another provider without a request, and encodes the id", async () => {

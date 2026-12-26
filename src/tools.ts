@@ -3,13 +3,12 @@ import { Type } from "typebox";
 import { memoryAllowed } from "./audience.js";
 import { NOT_SIGNED_IN } from "./auth.js";
 import { KemoryError } from "./client.js";
+import { DEFAULT_LIMIT, MAX_LIMIT, parseHits, searchMemories } from "./search.js";
 import type { PluginDeps } from "./types.js";
+import { asRecord, cut } from "./values.js";
 
 const TOOL_NAMES = ["kemory_search", "kemory_store", "kemory_forget", "kemory_profile"];
 const CONTEXT_PATH = "/api/v1/user/context?depth=l3";
-const DEFAULT_LIMIT = 5;
-const MAX_LIMIT = 20;
-const EXCERPT_CODE_POINTS = 1000;
 const PROFILE_CODE_POINTS = 8000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -29,21 +28,8 @@ function result(text: string, details: unknown = {}): ToolResult {
   return { content: [{ type: "text", text }], details };
 }
 
-function asRecord(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
-}
-
-function cut(text: string, max: number): string {
-  return Array.from(text).slice(0, max).join("");
-}
-
 function nonEmpty(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value : undefined;
-}
-
-function limitFrom(value: unknown): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return DEFAULT_LIMIT;
-  return Math.min(MAX_LIMIT, Math.max(1, Math.trunc(value)));
 }
 
 /**
@@ -115,7 +101,7 @@ function buildTools(deps: PluginDeps, ctx: ToolContext): AnyAgentTool[] {
         Type.Integer({
           minimum: 1,
           maximum: MAX_LIMIT,
-          description: "Most results to return (default 5).",
+          description: `Most results to return (default ${DEFAULT_LIMIT}).`,
         }),
       ),
       namespace: Type.Optional(Type.String({ description: "Only search this namespace." })),
@@ -123,46 +109,30 @@ function buildTools(deps: PluginDeps, ctx: ToolContext): AnyAgentTool[] {
     async execute(_toolCallId, params) {
       const { query, limit, namespace } = asRecord(params);
       if (!nonEmpty(query)) return result("query must be a non-empty string.");
-      const body: Record<string, unknown> = {
-        query,
-        limit: limitFrom(limit),
-        search_mode: "hybrid",
-      };
-      const ns = nonEmpty(namespace);
-      if (ns) body.namespace = ns;
+      const memorySearch = { query, limit, namespace: nonEmpty(namespace) };
 
       return await run(
         deps,
         ctx,
-        () => client.request("POST", "/api/v1/memories/search", { body, timeoutMs }),
+        () => searchMemories(client, memorySearch, timeoutMs),
         (res) => {
-          const reply = asRecord(res.body);
-          const list = Array.isArray(reply.items) ? reply.items : [];
-          const items = list.flatMap((entry) => {
-            const { memory_id: id, namespace: itemNs, content } = asRecord(entry);
-            if (typeof id !== "string") return [];
-            return [
-              {
-                id,
-                namespace: typeof itemNs === "string" ? itemNs : "unknown",
-                content: typeof content === "string" ? content : "",
-              },
-            ];
-          });
+          const items = parseHits(res.body).map((hit) => ({
+            ...hit,
+            namespace: hit.namespace ?? "unknown",
+          }));
           const details = {
             count: items.length,
             items: items.map((i) => ({ memory_id: i.id, namespace: i.namespace })),
           };
           if (items.length === 0) {
-            const guidance = nonEmpty(reply.no_results_guidance);
+            const guidance = nonEmpty(asRecord(res.body).no_results_guidance);
             return result(
               guidance ? `No matching memories.\n${guidance}` : "No matching memories.",
               details,
             );
           }
           const entries = items.map((i, n) => {
-            const long = Array.from(i.content).length > EXCERPT_CODE_POINTS;
-            const content = long ? `${cut(i.content, EXCERPT_CODE_POINTS)}…` : i.content;
+            const content = i.truncated ? `${i.excerpt}…` : i.excerpt;
             return `${n + 1}. [${i.namespace}] ${content} (memory_id: ${i.id})`;
           });
           return result(`Found ${items.length} memories:\n\n${entries.join("\n\n")}`, details);

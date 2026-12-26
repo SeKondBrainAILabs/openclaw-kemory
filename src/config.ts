@@ -1,3 +1,5 @@
+import { clampInt } from "./values.js";
+
 export interface KemoryConfig {
   apiKey?: string;
   apiKeyRef: boolean;
@@ -27,12 +29,6 @@ const UNRESOLVED_PLACEHOLDER = /^\$\{[^}]*\}$/u;
 
 function bool(value: unknown, fallback: boolean): boolean {
   return typeof value === "boolean" ? value : fallback;
-}
-
-/** An integer inside [min, max]; anything else (including a non-number) is the default. */
-function int(value: unknown, fallback: number, min: number, max = Number.MAX_SAFE_INTEGER): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  return Math.min(max, Math.max(min, Math.trunc(value)));
 }
 
 function stringList(value: unknown): string[] {
@@ -67,10 +63,10 @@ export function parseConfig(
     autoCapture: env.KEMORY_AUTO_CAPTURE === "0" ? false : bool(cfg.autoCapture, true),
     captureNamespace: nonEmptyString(cfg.captureNamespace) ?? "user:sessions",
     captureVisibility: nonEmptyString(cfg.captureVisibility) ?? "user-private",
-    contextMaxChars: int(cfg.contextMaxChars, 4000, MIN_CONTEXT_CHARS),
+    contextMaxChars: clampInt(cfg.contextMaxChars, 4000, MIN_CONTEXT_CHARS),
     contextNamespaces: stringList(cfg.contextNamespaces),
-    recallTimeoutMs: int(cfg.recallTimeoutMs, 2000, 100, 15000),
-    requestTimeoutMs: int(cfg.requestTimeoutMs, 10000, 1000, 60000),
+    recallTimeoutMs: clampInt(cfg.recallTimeoutMs, 2000, 100, 15000),
+    requestTimeoutMs: clampInt(cfg.requestTimeoutMs, 10000, 1000, 60000),
     debug: bool(cfg.debug, false),
   };
 }

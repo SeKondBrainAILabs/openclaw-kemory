@@ -1,5 +1,5 @@
 import { chmodSync, existsSync } from "node:fs";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAuthProvider } from "../../src/auth.js";
 import { registerCapture } from "../../src/capture/index.js";
 import { readState, statePath } from "../../src/capture/state.js";
@@ -781,6 +781,18 @@ describe("capture mark across session ends", () => {
     }
   });
 
+  it("a turn with no agent id or channel says channel unknown, and a reset after a restart removes its mark", async () => {
+    const noIds = { ...OWNER_CTX, agentId: undefined, channel: undefined };
+    await endTurn(setup(), owned("a", "b", "c"), noIds);
+    expect(sentContent()).toContain("\n\nchannel: unknown\n\n");
+    expect(markExists("")).toBe(true);
+
+    // A second registration has nothing pending, so only the hook context can name the mark.
+    await endSession(setup(), "reset", SESSION_KEY, { ...END_CTX, agentId: undefined });
+
+    expect(markExists("")).toBe(false);
+  });
+
   it("a missing mark is not logged", async () => {
     const fakeApi = setup();
 
@@ -870,5 +882,37 @@ describe("capture when hooks for one session overlap", () => {
     expect(posts()).toHaveLength(2);
     expect(sentContent(0)).toMatch(/\n\n- a\n- b$/);
     expect(sentContent(1)).toMatch(/\n\n- n1\n- n2\n- n3$/);
+  });
+});
+
+describe("capture hooks when the handler itself throws", () => {
+  // A missing event or context makes each handler throw before it queues anything.
+  it.each([
+    ["agent_end", undefined, OWNER_CTX],
+    ["before_compaction", { messageCount: 2 }, undefined],
+    ["session_end", undefined, OWNER_CTX],
+  ])("%s resolves and warns once", async (hook, event, ctx) => {
+    const fakeApi = setup();
+
+    await expect(fakeApi.runHook(hook, event, ctx)).resolves.toBeUndefined();
+
+    expect(warnings(fakeApi)).toEqual([
+      { level: "warn", msg: expect.stringMatching(/^kemory: capture failed: /) },
+    ]);
+  });
+
+  it("gateway_stop resolves and warns once", async () => {
+    const fakeApi = setup();
+    // The handler reads neither argument, so the failure has to come from what it calls.
+    const all = vi.spyOn(Promise, "all").mockImplementationOnce(() => {
+      throw new Error("boom");
+    });
+    try {
+      await expect(fakeApi.runHook("gateway_stop", {}, {})).resolves.toBeUndefined();
+    } finally {
+      all.mockRestore();
+    }
+
+    expect(warnings(fakeApi)).toEqual([{ level: "warn", msg: "kemory: capture failed: boom" }]);
   });
 });

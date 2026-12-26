@@ -1,7 +1,9 @@
 import type { MemoryPluginCapability } from "openclaw/plugin-sdk/memory-host-core";
 import { NOT_SIGNED_IN } from "./auth.js";
 import { KemoryError } from "./client.js";
+import { parseHits, searchMemories } from "./search.js";
 import type { PluginDeps } from "./types.js";
+import { asRecord } from "./values.js";
 
 export type MemoryProviderRuntime = NonNullable<MemoryPluginCapability["providerRuntime"]>;
 type OpenParams = Parameters<MemoryProviderRuntime["open"]>[0];
@@ -11,17 +13,9 @@ type MemoryProviderHandle = NonNullable<
 type CallerContext = OpenParams["context"];
 
 const PROVIDER_ID = "kemory";
-const DEFAULT_RESULTS = 5;
-const MAX_RESULTS = 20;
-const EXCERPT_CODE_POINTS = 1000;
 const DENIED = "kemory: memory is only available in the owner's direct sessions";
 // The URL parser resolves '.' and '..' as dot segments and drops an empty one, so these ids would leave /api/v1/memories/.
 const DOT_SEGMENT_IDS = new Set(["", ".", ".."]);
-
-function clamp(value: number | undefined, min: number, max: number, fallback: number): number {
-  if (value === undefined || !Number.isFinite(value)) return fallback;
-  return Math.min(max, Math.max(min, Math.trunc(value)));
-}
 
 /**
  * Search and get expose the owner's private memory, so they run only for the
@@ -43,10 +37,6 @@ function isNotFound(err: unknown): boolean {
   return err instanceof KemoryError && err.kind === "http" && err.status === 404;
 }
 
-function asRecord(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
-}
-
 function createHandle(
   deps: PluginDeps,
   agentId: string,
@@ -59,34 +49,21 @@ function createHandle(
 
     async search(request) {
       assertOwnerSession(context, agentId);
-      const body: Record<string, unknown> = {
+      const memorySearch = {
         query: request.query,
-        limit: clamp(request.maxResults, 1, MAX_RESULTS, DEFAULT_RESULTS),
-        search_mode: "hybrid",
+        limit: request.maxResults,
+        minScore: request.minScore,
       };
-      // Sent as min_score for the server to apply: its replies carry no score to filter on here.
-      if (request.minScore !== undefined) body.min_score = request.minScore;
 
       context.assertCurrent();
-      const res = await client.request("POST", "/api/v1/memories/search", {
-        body,
-        timeoutMs: config.requestTimeoutMs,
-      });
+      const res = await searchMemories(client, memorySearch, config.requestTimeoutMs);
       context.assertCurrent();
 
-      const items = asRecord(res.body).items;
-      const hits = (Array.isArray(items) ? items : []).flatMap((item) => {
-        const { memory_id: id, content } = asRecord(item);
-        if (typeof id !== "string") return [];
-        const text = typeof content === "string" ? content : "";
-        return [
-          {
-            reference: { providerId: PROVIDER_ID, id },
-            excerpt: Array.from(text).slice(0, EXCERPT_CODE_POINTS).join(""),
-            source: "memory",
-          },
-        ];
-      });
+      const hits = parseHits(res.body).map(({ id, excerpt }) => ({
+        reference: { providerId: PROVIDER_ID, id },
+        excerpt,
+        source: "memory",
+      }));
       return { hits };
     },
 

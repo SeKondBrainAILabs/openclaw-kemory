@@ -219,6 +219,16 @@ describe("refreshCredentials", () => {
     expect(next?.expires_at).toBeLessThan(before + 305);
   });
 
+  it.each([0, -60])("defaults the lifetime to 300 seconds when expires_in is %d", async (value) => {
+    issuer.on("POST", TOKEN_PATH, { body: { access_token: "a2", expires_in: value } });
+    const before = Date.now() / 1000;
+
+    const next = await refreshCredentials(creds(), AbortSignal.timeout(2000));
+
+    expect(next?.expires_at).toBeGreaterThanOrEqual(before + 300);
+    expect(next?.expires_at).toBeLessThan(before + 305);
+  });
+
   it("returns null for a rejection, a redirect or a reply without an access token", async () => {
     issuer.on("POST", TOKEN_PATH, { status: 400, body: { error: "invalid_grant" } });
     expect(await refreshCredentials(creds(), AbortSignal.timeout(2000))).toBeNull();
@@ -235,6 +245,11 @@ describe("refreshCredentials", () => {
 
     issuer.on("POST", TOKEN_PATH, { rawBody: "<html>" });
     expect(await refreshCredentials(creds(), AbortSignal.timeout(2000))).toBeNull();
+  });
+
+  it("returns null for a 200 reply whose body is JSON null", async () => {
+    issuer.on("POST", TOKEN_PATH, { rawBody: "null" });
+    await expect(refreshCredentials(creds(), AbortSignal.timeout(2000))).resolves.toBeNull();
   });
 
   it("throws when the signal aborts or the issuer cannot be reached", async () => {

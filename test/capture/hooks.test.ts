@@ -283,6 +283,15 @@ describe("capture hooks", () => {
     expect(fake.requests[0]?.body).not.toContain("abcdef123456");
   });
 
+  it("a password in a curl -u argument is not in the sent content", async () => {
+    const fakeApi = setup();
+
+    await endTurn(fakeApi, owned("curl -u admin:S3cretPassw0rd https://x.test", "b", "c"));
+
+    expect(sentContent()).toBe(`${HEADER}- curl -u admin:[REDACTED] https://x.test\n- b\n- c`);
+    expect(fake.requests[0]?.body).not.toContain("S3cretPassw0rd");
+  });
+
   it("metadata blocks and timestamps are not sent", async () => {
     const fakeApi = setup();
     const withBlocks = [

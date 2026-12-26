@@ -237,6 +237,11 @@ describe("refreshCredentials", () => {
     expect(await refreshCredentials(creds(), AbortSignal.timeout(2000))).toBeNull();
   });
 
+  it("returns null for a 200 reply whose body is JSON null", async () => {
+    issuer.on("POST", TOKEN_PATH, { rawBody: "null" });
+    await expect(refreshCredentials(creds(), AbortSignal.timeout(2000))).resolves.toBeNull();
+  });
+
   it("throws when the signal aborts or the issuer cannot be reached", async () => {
     issuer.on("POST", TOKEN_PATH, { delayMs: 500, body: { access_token: "late" } });
     await expect(refreshCredentials(creds(), AbortSignal.timeout(100))).rejects.toThrow();

@@ -235,6 +235,19 @@ describe("provider runtime", () => {
     ).rejects.toMatchObject({ kind: "http", status: 500 });
   });
 
+  it.each([
+    ["missing", { memory_id: MEMORY_ID }],
+    ["null", { memory_id: MEMORY_ID, content: null }],
+    ["a number", { memory_id: MEMORY_ID, content: 7 }],
+  ])("get rejects with bad_response when the reply's content is %s", async (_, body) => {
+    fake.on("GET", `/api/v1/memories/${MEMORY_ID}`, { body });
+    const provider = await open(makeDeps(), ownerAuthority());
+
+    await expect(
+      provider.get({ reference: { providerId: "kemory", id: MEMORY_ID } }),
+    ).rejects.toMatchObject({ kind: "bad_response" });
+  });
+
   it("get rejects a reference from another provider without a request, and encodes the id", async () => {
     fake.on("GET", "/api/v1/memories/a%2Fb%20c", { body: { memory_id: "x", content: "t" } });
     const provider = await open(makeDeps(), ownerAuthority());

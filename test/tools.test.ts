@@ -231,6 +231,49 @@ describe("kemory tools", () => {
     expect(reply?.details).toEqual({ count: 0, items: [] });
   });
 
+  it("search leaves out a hit that has no string memory_id", async () => {
+    const { factory } = setup();
+    fake.on("POST", SEARCH_PATH, {
+      body: {
+        items: [
+          { namespace: "n", content: "No id" },
+          { memory_id: 7, namespace: "n", content: "Numeric id" },
+          { memory_id: ID_A, namespace: "n", content: "Has id" },
+        ],
+      },
+    });
+
+    const reply = await toolsFor(factory).kemory_search?.execute("call-1", { query: "q" });
+
+    expect(reply?.content[0]?.text).toBe(`Found 1 memories:\n\n1. [n] Has id (memory_id: ${ID_A})`);
+    expect(reply?.details).toEqual({ count: 1, items: [{ memory_id: ID_A, namespace: "n" }] });
+  });
+
+  it("search lists a hit without namespace as unknown and one without content as empty", async () => {
+    const { factory } = setup();
+    fake.on("POST", SEARCH_PATH, {
+      body: {
+        items: [
+          { memory_id: ID_A, content: "Likes tabs" },
+          { memory_id: ID_B, namespace: "team:docs" },
+        ],
+      },
+    });
+
+    const reply = await toolsFor(factory).kemory_search?.execute("call-1", { query: "q" });
+
+    expect(reply?.content[0]?.text).toBe(
+      `Found 2 memories:\n\n1. [unknown] Likes tabs (memory_id: ${ID_A})\n\n2. [team:docs]  (memory_id: ${ID_B})`,
+    );
+    expect(reply?.details).toEqual({
+      count: 2,
+      items: [
+        { memory_id: ID_A, namespace: "unknown" },
+        { memory_id: ID_B, namespace: "team:docs" },
+      ],
+    });
+  });
+
   it("store reports the namespace and memory_id", async () => {
     const { factory } = setup();
     fake.on("POST", MEMORIES_PATH, {
@@ -288,6 +331,17 @@ describe("kemory tools", () => {
     );
   });
 
+  it("store calls a dedup reply without kind or similarity a duplicate", async () => {
+    const { factory } = setup();
+    fake.on("POST", MEMORIES_PATH, {
+      body: { memory_id: ID_A, namespace: "user:prefs", dedup: { deduplicated: true } },
+    });
+
+    expect(await text(toolsFor(factory).kemory_store, { content: "x" })).toBe(
+      `Already known (duplicate); kept the existing memory ${ID_A} in user:prefs, nothing new was stored.`,
+    );
+  });
+
   it("store explains a 409 namespace conflict with the suggestions", async () => {
     const { fakeApi, factory } = setup();
     fake.on("POST", MEMORIES_PATH, {
@@ -312,6 +366,22 @@ describe("kemory tools", () => {
       "Namespace user:pref is close to existing namespaces: user:prefs, user:preferences. Store again with one of those, or a clearly different name.",
     );
     expect(warnings(fakeApi)).toEqual([]);
+  });
+
+  it("store reports a 409 with no suggested namespaces as a failed request", async () => {
+    const { factory } = setup();
+    const store = toolsFor(factory).kemory_store;
+
+    for (const suggested of [undefined, [], [{ similarity: 0.95 }]]) {
+      fake.on("POST", MEMORIES_PATH, {
+        status: 409,
+        body: { detail: { requested: "user:pref", suggested } },
+      });
+
+      expect(await text(store, { content: "x", namespace: "user:pref" })).toBe(
+        "Kemory request failed (http 409); memory is unavailable right now.",
+      );
+    }
   });
 
   it.each([

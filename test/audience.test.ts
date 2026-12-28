@@ -35,3 +35,49 @@ describe("isIncognitoSessionKey", () => {
     expect(isIncognitoSessionKey(undefined)).toBe(false);
   });
 });
+
+describe("isIncognitoSessionKey matches OpenClaw's trim and case folding", () => {
+  it.each([
+    "Agent:main:dashboard:incognito-1",
+    "agent:main:Dashboard:incognito-1",
+    "agent:main:dashboard:Incognito-1",
+    " agent:main:dashboard:incognito-1",
+  ])("treats %j as incognito", (key) => {
+    expect(isIncognitoSessionKey(key)).toBe(true);
+    expect(memoryAllowed({ memoryAudience: { kind: "owner-private" }, sessionKey: key })).toBe(
+      false,
+    );
+  });
+
+  const allows = (sessionKey: string) =>
+    memoryAllowed({ memoryAudience: { kind: "owner-private" }, sessionKey });
+
+  it("refuses memory for every incognito kind however the key is spelled", () => {
+    const spellings: ((key: string) => string)[] = [
+      (key) => key.toUpperCase(),
+      (key) => `\t${key}`,
+      (key) => `${key} `,
+      (key) => `${key}\n`,
+      (key) => ` ${key.toUpperCase()} `,
+    ];
+
+    for (const kind of ["dashboard", "subagent", "internal-session-effects"]) {
+      for (const spell of spellings) {
+        const sessionKey = spell(`agent:main:${kind}:incognito-1`);
+        expect(allows(sessionKey), JSON.stringify(sessionKey)).toBe(false);
+      }
+    }
+  });
+
+  it("still allows memory for a mixed-case or padded key that is not incognito", () => {
+    for (const sessionKey of [
+      "Agent:main:Dashboard:abc",
+      " agent:main:main ",
+      "agent:main:telegram:Incognito-1",
+      "agent:main:dashboard:Incognito-1:extra",
+      "",
+    ]) {
+      expect(allows(sessionKey), JSON.stringify(sessionKey)).toBe(true);
+    }
+  });
+});

@@ -1,17 +1,12 @@
+import { isIncognitoSessionKey } from "openclaw/plugin-sdk/routing";
+
+export { isIncognitoSessionKey };
+
 export interface AudienceContext {
   memoryAudience?: { kind: string };
   trigger?: string;
   sessionKey?: string;
   inputProvenance?: { kind: string };
-}
-
-// OpenClaw puts no incognito flag on the hook context, so it is read from the
-// session key the same way OpenClaw's own routing does.
-const INCOGNITO_KEY =
-  /^agent:[^:]+:(?:dashboard|subagent|internal-session-effects):incognito-[^:]+$/u;
-
-export function isIncognitoSessionKey(key: string | undefined): boolean {
-  return key !== undefined && INCOGNITO_KEY.test(key);
 }
 
 /**
@@ -23,6 +18,7 @@ export function memoryAllowed(ctx: AudienceContext | undefined): boolean {
   if (!ctx) return false;
   if (ctx.memoryAudience?.kind !== "owner-private") return false;
   if (ctx.trigger !== undefined && ctx.trigger !== "user") return false;
+  // OpenClaw puts no incognito flag on the hook context, so its own classifier reads the key.
   if (isIncognitoSessionKey(ctx.sessionKey)) return false;
   if (ctx.inputProvenance !== undefined && ctx.inputProvenance.kind !== "external_user") {
     return false;

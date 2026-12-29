@@ -106,7 +106,10 @@ The environment variables are the same ones the Kemory CLI's hooks use, and they
 
 ## Privacy
 
-- Groups, channels, other senders, cron, heartbeat and incognito sessions never read or feed your memory. The plugin uses the owner check OpenClaw itself makes for each turn, and without it does nothing.
+- Groups, channels, other senders, cron, heartbeat and incognito sessions never read or feed your memory. The plugin uses the owner check OpenClaw itself makes for each turn, and without it does nothing. Known limits:
+  - A subagent that a scheduled job starts can still read and store your memory. OpenClaw gives it your access, and the plugin does not check what started it.
+  - A scheduled job that runs in your own direct chat or in a named session (`session:<name>`), or a heartbeat in your own direct chat, gets no memory tools. Another plugin that searches memory in that turn, such as OpenClaw's memory-wiki, can still get results.
+  - On OpenClaw before 2026.11.5, a heartbeat in your own direct chat can also be offered the memory tools. Updating closes this for the tools only.
 - **If anyone besides you can DM the agent**, set `session.dmScope: "per-channel-peer"`. Under OpenClaw's default, `main`, all direct messages share one conversation, so others in it can see replies that used your memory. Capture still keeps only your own messages from that conversation.
 - Gateway, CLI and Control UI `memory.search` and `memory.get` calls are refused: they run with operator authority, which never gets your private memory.
 - Content saved with `kemory_store` is not redacted. The agent stores what you ask it to, so keep secrets out of it.

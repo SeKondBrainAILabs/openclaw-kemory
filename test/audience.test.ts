@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { isIncognitoSessionKey, memoryAllowed } from "../src/audience.js";
 
+const allows = (sessionKey: string) =>
+  memoryAllowed({ memoryAudience: { kind: "owner-private" }, sessionKey });
+
 describe("memoryAllowed", () => {
   it("allows only owner-private, user or absent trigger, non-incognito, external_user or absent provenance", () => {
     const owner = { memoryAudience: { kind: "owner-private" } };
@@ -21,6 +24,37 @@ describe("memoryAllowed", () => {
     expect(memoryAllowed({ ...owner, sessionKey: "agent:main:dashboard:incognito-abc" })).toBe(
       false,
     );
+  });
+
+  // OpenClaw's tool context has no trigger, so a scheduled run is only visible in its session key.
+  it("refuses memory tools to a scheduled run that inherits the owner's audience", () => {
+    expect(
+      memoryAllowed({
+        memoryAudience: { kind: "owner-private" },
+        sessionKey: "agent:main:cron:job-1:run:run-1",
+      }),
+    ).toBe(false);
+  });
+
+  it("refuses every spelling of a cron session key", () => {
+    for (const sessionKey of [
+      "agent:main:cron:job-1",
+      "AGENT:MAIN:CRON:JOB-1:RUN:RUN-1",
+      " agent:main:cron:job-1\n",
+    ]) {
+      expect(allows(sessionKey), JSON.stringify(sessionKey)).toBe(false);
+    }
+  });
+
+  it("still allows an owner's key that only contains the word cron", () => {
+    for (const sessionKey of [
+      "agent:main:main",
+      "agent:main:telegram:direct:cron:1",
+      "agent:cron:main",
+      "agent:main:cronjob",
+    ]) {
+      expect(allows(sessionKey), JSON.stringify(sessionKey)).toBe(true);
+    }
   });
 });
 
@@ -48,9 +82,6 @@ describe("isIncognitoSessionKey matches OpenClaw's trim and case folding", () =>
       false,
     );
   });
-
-  const allows = (sessionKey: string) =>
-    memoryAllowed({ memoryAudience: { kind: "owner-private" }, sessionKey });
 
   it("refuses memory for every incognito kind however the key is spelled", () => {
     const spellings: ((key: string) => string)[] = [

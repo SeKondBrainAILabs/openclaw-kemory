@@ -225,6 +225,24 @@ describe("provider runtime", () => {
     expect(fake.requests).toHaveLength(0);
   });
 
+  it("search and get reject a cron or incognito session key without a request", async () => {
+    for (const sessionKey of [
+      "agent:main:cron:job-1:run:run-1",
+      "agent:main:dashboard:incognito-1",
+    ]) {
+      const provider = await open(makeDeps(), { ...ownerAuthority(), sessionKey });
+
+      await expect(provider.search({ query: "x" }), `search ${sessionKey}`).rejects.toThrow(DENIED);
+      for (const id of [MEMORY_ID, ".."]) {
+        await expect(
+          provider.get({ reference: { providerId: "kemory", id } }),
+          `get ${id} ${sessionKey}`,
+        ).rejects.toThrow(DENIED);
+      }
+    }
+    expect(fake.requests).toHaveLength(0);
+  });
+
   it("get returns ok with the content, not_found on 404, and rejects on other errors", async () => {
     fake.on("GET", `/api/v1/memories/${MEMORY_ID}`, {
       body: { memory_id: MEMORY_ID, content: "the full text" },

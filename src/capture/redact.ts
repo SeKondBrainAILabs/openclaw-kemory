@@ -20,7 +20,8 @@
 // have the AWS_SECRET rule.
 // GOOGLE_API_KEY, GITLAB_PAT, the suffixed-name patterns and QUOTED_VALUE follow kemory-cli
 // internal/hook/redact.go (googleAPIKey, gitlabPAT, suffixed, deepSuffixed and the quoted-value
-// branch of secret). One difference: the closing quote stays in the text, where kemory-cli redacts it.
+// branch of secret). Two differences: the closing quote stays in the text, where kemory-cli redacts
+// it, and a name inside a quoted value or a suffixed name's value is matched too.
 // keyBlockSpans and puttySpans follow kemory-cli internal/hook/redact.go (redactKeyBlocks,
 // redactPuTTY), and return spans on the original text where kemory-cli replaces the text first.
 // Known limits, as there:
@@ -139,8 +140,11 @@ const NESTED_KEY_ASSIGNMENT = new RegExp(`${KEY_NAME}${NESTED_SEPARATOR}${VALUE}
 // backslashes that escape that quote count toward the 256.
 const QUOTED_VALUE = String.raw`(?:"[^"\n]{6,256}(?=")|'[^'\n]{6,256}(?='))`;
 const QUOTED_NAME = `(?:${KEYWORDS}|${KEY_NAME})`;
+// The value, group 1, is only looked ahead at: in 'read -p "Password: " pw; export SECRET="..."' the
+// prompt's closing quote reads as an opening one, and a match that consumed that "value" would take
+// the next name with it and leave its secret in clear.
 const QUOTED_ASSIGNMENTS = [PLAIN_HEAD, NESTED_HEAD].map(
-  (head) => new RegExp(`${QUOTED_NAME}${head}${QUOTED_VALUE}`, "gi"),
+  (head) => new RegExp(`${QUOTED_NAME}${head}(?=(${QUOTED_VALUE}))`, "gi"),
 );
 // Upper-case names with a suffix, such as DB_PASSWORD_PROD or SECRET_KEY_BASE. Case-sensitive, so
 // that names like password_field stay. A TOKEN name with a number of up to 64 digits is a count
@@ -311,13 +315,18 @@ export function redact(text: string): string {
     STRIPE_KEY,
     KEY_ASSIGNMENT,
     NESTED_KEY_ASSIGNMENT,
-    ...QUOTED_ASSIGNMENTS,
     GOOGLE_API_KEY,
     GITLAB_PAT,
     DECLARED,
   ]) {
     for (const match of text.matchAll(pattern)) {
       spans.push([match.index, match.index + match[0].length]);
+    }
+  }
+  for (const pattern of QUOTED_ASSIGNMENTS) {
+    for (const match of text.matchAll(pattern)) {
+      const value = match[1] as string; // Safe: group 1 is part of every QUOTED_ASSIGNMENTS match.
+      spans.push([match.index, match.index + match[0].length + value.length]);
     }
   }
   for (const match of text.matchAll(USER_FLAG)) {

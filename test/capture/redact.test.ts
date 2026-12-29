@@ -1352,6 +1352,22 @@ describe("redact: vendor keys, suffixed names and quoted values", () => {
     }
   });
 
+  it("removes a whole quoted value after a prompt string that ends with a name", () => {
+    // The prompt's closing quote reads as an opening one, so its "value" holds the next name.
+    for (const input of [
+      'read -p "Password: " pw; export SECRET="correct horse battery"',
+      'print("Enter password: "); password = "correct horse battery"',
+      'echo -n "Password: "; PASSWORD="correct horse battery"',
+      "read -p 'Password: ' pw; export SECRET='correct horse battery'",
+      'read -p "Secret key: " pw; export private_key="correct horse battery"',
+    ]) {
+      for (let levels = 0; levels <= 4; levels += 1) {
+        const nested = nest(input, levels);
+        expect(redact(nested), nested).not.toMatch(/correct|horse|battery/);
+      }
+    }
+  });
+
   it("removes the value of a suffixed name that follows one with no value", () => {
     for (const [empty, name] of [
       ["PASSWORD_OLD:", "PASSWORD_NEW: "],

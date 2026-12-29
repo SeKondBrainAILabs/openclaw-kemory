@@ -16,6 +16,15 @@
 // further here: its value has no upper cap, where kemory-cli stops at 512 characters and leaves the
 // tail, and the next header is also looked for inside a value that was redacted. kemory-cli does not
 // have the AWS_SECRET rule.
+// keyBlockSpans and puttySpans follow kemory-cli internal/hook/redact.go (redactKeyBlocks,
+// redactPuTTY), and return spans on the original text where kemory-cli replaces the text first.
+// Known limits, as there:
+// - With no END line, a last line under 16 characters and lines with a prefix such as '> ' stay.
+// - In a PuTTY key, a blank line that holds a prefix ('>' in a quoted reply), or a ninth blank
+//   line in a row, uses up the Private-Lines count, so the last key lines can stay. A header that
+//   states more lines than it has, such as one in prose just before a key, can use up the key's own
+//   header: 'Private-Lines: 1' right before 'Private-Lines: 2' leaves both key lines.
+// - ssh.com keys ('---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----') are not matched.
 
 // An assignment and its value, after a name: as written, and in nested JSON.
 const PLAIN_SEPARATOR = String.raw`\\?["']?\s*[:=]>?\s*\\?["']?`;
@@ -134,12 +143,96 @@ const STRIPE_KEY = new RegExp(
 // match. Every part is capped: with an uncapped scheme the scan is quadratic.
 const URL_PASSWORD = /\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:/]{0,256}:([^\s/?#]{1,256})@/gi;
 
+// A private key is secret in its body, not its header. The BEGIN and END lines of PEM, OpenSSH
+// and PGP keys:
+const KEY_BEGIN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/gi;
+// Where an END line could start; KEY_END then checks it. The split keeps the search in the window.
+const KEY_END_START = /-----END /gi;
+const KEY_END = /-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/iy;
+// What follows a BEGIN line with no END line: base64 runs and PEM/PGP header lines, separated by
+// whitespace or a literal backslash-r/n/t. The header names are listed on purpose: a general
+// 'Name:' would take ordinary lines.
+const KEY_TAIL =
+  /(?:(?:\s|\\{1,32}[rnt])+(?:[A-Za-z0-9+/=]{16,}|(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset):[^\n]*))*/iy;
+// Caps the search for an END line per BEGIN line (a 4096-bit RSA key is about 3.3 KB), so a text
+// full of unterminated headers stays cheap.
+const KEY_SCAN_CHARS = 16384;
+
+// A PuTTY .ppk file has no BEGIN line. It states how many lines its private part has, so those are
+// taken whatever their prefix, with the Private-MAC (Private-Hash in v1) line if it follows. A line
+// break is real or escaped, and up to 8 blank lines after it are part of it.
+const PUTTY_SPACE = String.raw`(?:[ \t]|\\+t)`;
+const PUTTY_EOL = String.raw`(?:\r?\n|(?:\\{1,32}r)?\\{1,32}n|\\{1,32}r|\r)`;
+const PUTTY_BREAKS = `${PUTTY_EOL}(?:${PUTTY_SPACE}{0,64}${PUTTY_EOL}){0,8}`;
+const PUTTY_HEADER = new RegExp(String.raw`Private-Lines:${PUTTY_SPACE}*(\d{1,3})\b`, "gi");
+const PUTTY_BREAK = new RegExp(PUTTY_BREAKS, "g");
+const PUTTY_MAC = new RegExp(
+  String.raw`${PUTTY_BREAKS}[^\r\n]{0,64}?Private-(?:MAC|Hash):${PUTTY_SPACE}*[0-9a-f]{0,128}`,
+  "iy",
+);
+
+/** Where the key block whose BEGIN line ends at `beginEnd` ends. */
+function keyBlockEnd(text: string, beginEnd: number): number {
+  // An END line may start at the limit and end past it.
+  const window = text.slice(beginEnd, beginEnd + KEY_SCAN_CHARS + "-----END ".length);
+  for (const match of window.matchAll(KEY_END_START)) {
+    if (match.index > KEY_SCAN_CHARS) break;
+    KEY_END.lastIndex = beginEnd + match.index;
+    if (KEY_END.test(text)) return KEY_END.lastIndex;
+  }
+  // No END line: the BEGIN line and what follows it. KEY_TAIL also matches nothing, so it never
+  // fails.
+  KEY_TAIL.lastIndex = beginEnd;
+  KEY_TAIL.test(text);
+  return KEY_TAIL.lastIndex;
+}
+
+/** The private-key blocks, BEGIN line to END line. A BEGIN line inside one is not looked at. */
+function keyBlockSpans(text: string): [number, number][] {
+  const spans: [number, number][] = [];
+  KEY_BEGIN.lastIndex = 0;
+  let match = KEY_BEGIN.exec(text);
+  while (match) {
+    const end = keyBlockEnd(text, KEY_BEGIN.lastIndex);
+    spans.push([match.index, end]);
+    KEY_BEGIN.lastIndex = end;
+    match = KEY_BEGIN.exec(text);
+  }
+  return spans;
+}
+
+/** Each PuTTY key's Private-Lines header, private lines and MAC line. */
+function puttySpans(text: string): [number, number][] {
+  const spans: [number, number][] = [];
+  PUTTY_HEADER.lastIndex = 0;
+  let header = PUTTY_HEADER.exec(text);
+  while (header) {
+    const lines = Number(header[1]);
+    let end = PUTTY_HEADER.lastIndex;
+    if (lines > 0) {
+      // The body ends where the break after its last line starts, or with the text when there are
+      // fewer lines.
+      PUTTY_BREAK.lastIndex = end;
+      let next = PUTTY_BREAK.exec(text);
+      for (let seen = 0; next && seen < lines; seen += 1) next = PUTTY_BREAK.exec(text);
+      end = next ? next.index : text.length;
+    }
+    PUTTY_MAC.lastIndex = end;
+    if (PUTTY_MAC.test(text)) end = PUTTY_MAC.lastIndex;
+    spans.push([header.index, end]);
+    // The search resumes after what was taken, so it stays linear in a text full of headers.
+    PUTTY_HEADER.lastIndex = end;
+    header = PUTTY_HEADER.exec(text);
+  }
+  return spans;
+}
+
 /** Replaces credentials in free text with [REDACTED]. */
 export function redact(text: string): string {
   // No pattern is a branch of another, and none is a second pass: a branch wins the leftmost match
   // and can leave a later secret in clear, and replacing one's matches first could consume a
   // keyword that another needs. All run on the original text and their spans are merged.
-  const spans: [number, number][] = [];
+  const spans: [number, number][] = [...keyBlockSpans(text), ...puttySpans(text)];
   // The patterns whose whole match is redacted.
   for (const pattern of [
     EVERY_CREDENTIAL,

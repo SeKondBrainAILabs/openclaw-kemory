@@ -7,6 +7,8 @@
 // The assignment is ':', '=' or '=>' (PHP arrays, Ruby hashes, Perl's fat comma). A JavaScript
 // arrow function whose parameter is a keyword (`token => token.trim()`) is redacted too: a missed
 // password is worse.
+// Go's ':=' has its own pattern, DECLARED, below: ':=' in the separators here would take
+// 'token := &oauth2.Token{AccessToken:' as the assignment and leave the value inside in clear.
 // JSON nested in JSON strings (more backslashes, line breaks written as \n) is matched by
 // NESTED_ASSIGNMENT below, not by a wider separator here: in 'secret:\n  db_password: ...' a wider
 // one takes 'db_password:' as the value of 'secret' and leaves the password in clear.
@@ -31,14 +33,14 @@ const PLAIN_SEPARATOR = String.raw`\\?["']?\s*[:=]>?\s*\\?["']?`;
 // The caps on backslashes and whitespace bound the scan.
 const NESTED_SEPARATOR = String.raw`\\{0,32}["']?(?:\s|\\{1,32}[nrt]){0,256}[:=]>?(?:\s|\\{1,32}[nrt]){0,256}\\{0,32}["']?`;
 const VALUE = String.raw`(?:bearer\s+)?[^\s"',;}]{6,}`;
+const KEYWORDS =
+  "api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd";
 
 const CREDENTIAL_PATTERN = new RegExp(
-  String.raw`(bearer\s+[\w\-.]{8,}|(?:api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd)${PLAIN_SEPARATOR}${VALUE}|sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|-----BEGIN[^-]+PRIVATE KEY-----)`,
+  String.raw`(bearer\s+[\w\-.]{8,}|(?:${KEYWORDS})${PLAIN_SEPARATOR}${VALUE}|sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|-----BEGIN[^-]+PRIVATE KEY-----)`,
 );
 
-const NESTED_ASSIGNMENT = new RegExp(
-  `(?:api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd)${NESTED_SEPARATOR}${VALUE}`,
-);
+const NESTED_ASSIGNMENT = new RegExp(`(?:${KEYWORDS})${NESTED_SEPARATOR}${VALUE}`);
 
 // The password in a user:password argument of -u, -U, --user or --proxy-user (curl and the like), on
 // any command: aliases, $CURL and prose leak it too. The flag ends a short cluster (-sSu), takes
@@ -103,9 +105,9 @@ const SK_DASHED = new RegExp(String.raw`(?:\b|${AFTER_ESCAPE})sk-[a-z0-9_-]{16,}
 const GITHUB_PAT = /github_pat_[A-Za-z0-9]{16,}_[A-Za-z0-9]{32,}/g;
 // An Authorization header up to its scheme word, also as HTTP_AUTHORIZATION or
 // Proxy-Authorization. The name may be quoted, with backslashes in nested JSON, and the separator
-// is ':', '=', '=>', ',' after a quoted name, or blanks before a quote. A match never crosses a
-// line.
-const AUTH_HEADER = String.raw`(?:(?<![a-z])|${AFTER_ESCAPE})authorization(?:\\{0,32}["']?\]?[ \t]{0,16}[:=]>?|\\{0,32}["'][ \t]{0,16},|[ \t]{1,16}(?=\\{0,32}["']))[ \t]{0,16}\\{0,32}["']?`;
+// is ':', '=', '=>', ':=', ',' after a quoted name, or blanks before a quote. A match never crosses
+// a line.
+const AUTH_HEADER = String.raw`(?:(?<![a-z])|${AFTER_ESCAPE})authorization(?:\\{0,32}["']?\]?[ \t]{0,16}(?::=|[:=]>?)|\\{0,32}["'][ \t]{0,16},|[ \t]{1,16}(?=\\{0,32}["']))[ \t]{0,16}\\{0,32}["']?`;
 // What follows the scheme word. Group 1 is the value, the only part redacted. It may not start
 // with $, < or {, which mark a placeholder. The final {5,} is uncapped so that no tail of a long
 // value is left in clear.
@@ -125,8 +127,20 @@ const AUTH_SCHEMES: [scheme: string, shape: RegExp][] = [
 // ACCOUNT_KEY. Own patterns, not more keywords in the two above: a longer match there wins the
 // leftmost match, and in 'access_key: password="..."' the password would be left in clear.
 const KEY_NAME = `(?:secret[a-z0-9_-]{0,24}?key|(?:private|access|account)[_-]?key)`;
+// A quoted value, blanks included, up to its closing quote.
+const QUOTED_VALUE = String.raw`(?:"[^"\n]{6,256}(?=")|'[^'\n]{6,256}(?='))`;
+const QUOTED_NAME = `(?:${KEYWORDS}|${KEY_NAME})`;
 const KEY_ASSIGNMENT = new RegExp(`${KEY_NAME}${PLAIN_SEPARATOR}${VALUE}`, "gi");
 const NESTED_KEY_ASSIGNMENT = new RegExp(`${KEY_NAME}${NESTED_SEPARATOR}${VALUE}`, "gi");
+// A Go declaration, name := value, also inside a conversion such as []byte("..."). Literals in other
+// calls, such as aws.String("..."), are not covered. The caps bound the scan.
+const GAP = String.raw`(?:\s|\\{1,32}[nrt])`;
+const GO_CONVERSION = String.raw`(?:(?:(?:\[[0-9]{0,8}\](?:byte|rune)|string)\(${GAP}{0,16}){1,2}\\{0,32})?`;
+const DECLARED_HEAD = String.raw`\\{0,32}["']?${GAP}{0,256}:=${GAP}{0,256}\\{0,32}${GO_CONVERSION}`;
+const DECLARED = new RegExp(
+  `${QUOTED_NAME}${DECLARED_HEAD}(?:${QUOTED_VALUE}|["']?${VALUE})`,
+  "gi",
+);
 // An AWS secret access key where the patterns above see no assignment: after its name written with
 // blanks or with no ':' or '=' ('aws configure', console text, XML), or after its access key ID
 // (CSV, table). Only group 1, the key, is redacted; it ends the match. Its exact length of 40 keeps
@@ -242,6 +256,7 @@ export function redact(text: string): string {
     STRIPE_KEY,
     KEY_ASSIGNMENT,
     NESTED_KEY_ASSIGNMENT,
+    DECLARED,
   ]) {
     for (const match of text.matchAll(pattern)) {
       spans.push([match.index, match.index + match[0].length]);

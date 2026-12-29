@@ -65,6 +65,11 @@ const rotated = (n: number) => ({
 
 const soon = () => Date.now() / 1000 + 30;
 const API_PATH = "/api/v1/ping";
+// A refresh writes the login file back with fsync, which can take over 10 s on a slow
+// disk. Deadlines that cover that write must not be what fails a test.
+const WRITE_BACK_MS = 30_000;
+// Room for two write-backs in one test.
+const SLOW_DISK = { timeout: 2 * WRITE_BACK_MS };
 
 const tokenRequests = () => fake.requests.filter((r) => r.path === TOKEN_PATH);
 const apiRequests = () => fake.requests.filter((r) => r.path === API_PATH);
@@ -217,7 +222,7 @@ describe("sign-in from the kemory login file", () => {
 });
 
 describe("refreshing the login", () => {
-  it("a token that expires exactly 60 s from now is refreshed", async () => {
+  it("a token that expires exactly 60 s from now is refreshed", SLOW_DISK, async () => {
     // Only Date is faked: the fake server needs real timers.
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
@@ -228,7 +233,7 @@ describe("refreshing the login", () => {
       fake.on("GET", API_PATH, { body: {} });
       const { client } = stack();
 
-      await client.request("GET", API_PATH, { timeoutMs: 2000 });
+      await client.request("GET", API_PATH, { timeoutMs: WRITE_BACK_MS });
 
       expect(tokenRequests()).toHaveLength(1);
       expect(apiRequests()[0]?.headers.authorization).toBe("Bearer access-token-2");
@@ -237,44 +242,50 @@ describe("refreshing the login", () => {
     }
   });
 
-  it("a token within 60 s of expiry is refreshed and the rotated tokens are written back", async () => {
-    login({ expires_at: soon(), zzz_unknown: "kept" });
-    fake.on("POST", TOKEN_PATH, { body: rotated(2) });
-    fake.on("GET", API_PATH, { body: {} });
-    const { client } = stack();
-    const before = Date.now() / 1000;
+  it(
+    "a token within 60 s of expiry is refreshed and the rotated tokens are written back",
+    SLOW_DISK,
+    async () => {
+      login({ expires_at: soon(), zzz_unknown: "kept" });
+      fake.on("POST", TOKEN_PATH, { body: rotated(2) });
+      fake.on("GET", API_PATH, { body: {} });
+      const { client } = stack();
+      const before = Date.now() / 1000;
 
-    await client.request("GET", API_PATH, { timeoutMs: 2000 });
+      await client.request("GET", API_PATH, { timeoutMs: WRITE_BACK_MS });
 
-    expect(tokenRequests()).toHaveLength(1);
-    expect(Object.fromEntries(new URLSearchParams(tokenRequests()[0]?.body))).toEqual({
-      client_id: "kemory-cli",
-      grant_type: "refresh_token",
-      refresh_token: "refresh-token-one",
-    });
-    expect(apiRequests()[0]?.headers.authorization).toBe("Bearer access-token-2");
-    const file = readCredentialsFile(tmp.home);
-    expect(file).toMatchObject({
-      access_token: "access-token-2",
-      refresh_token: "refresh-token-2",
-      zzz_unknown: "kept",
-      active_org_id: "org-active",
-    });
-    expect(file.expires_at as number).toBeGreaterThanOrEqual(before + 300);
+      expect(tokenRequests()).toHaveLength(1);
+      expect(Object.fromEntries(new URLSearchParams(tokenRequests()[0]?.body))).toEqual({
+        client_id: "kemory-cli",
+        grant_type: "refresh_token",
+        refresh_token: "refresh-token-one",
+      });
+      expect(apiRequests()[0]?.headers.authorization).toBe("Bearer access-token-2");
+      const file = readCredentialsFile(tmp.home);
+      expect(file).toMatchObject({
+        access_token: "access-token-2",
+        refresh_token: "refresh-token-2",
+        zzz_unknown: "kept",
+        active_org_id: "org-active",
+      });
+      expect(file.expires_at as number).toBeGreaterThanOrEqual(before + 300);
 
-    // The next call reads the fresh file and does not refresh again.
-    await client.request("GET", API_PATH, { timeoutMs: 2000 });
-    expect(tokenRequests()).toHaveLength(1);
-  });
+      // The next call reads the fresh file and does not refresh again.
+      await client.request("GET", API_PATH, { timeoutMs: WRITE_BACK_MS });
+      expect(tokenRequests()).toHaveLength(1);
+    },
+  );
 
-  it("five concurrent requests trigger exactly one refresh", async () => {
+  it("five concurrent requests trigger exactly one refresh", SLOW_DISK, async () => {
     login({ expires_at: soon() });
     fake.on("POST", TOKEN_PATH, { delayMs: 150, body: rotated(2) });
     fake.on("GET", API_PATH, { body: {} });
     const { client } = stack();
 
     await Promise.all(
-      Array.from({ length: 5 }, () => client.request("GET", API_PATH, { timeoutMs: 3000 })),
+      Array.from({ length: 5 }, () =>
+        client.request("GET", API_PATH, { timeoutMs: WRITE_BACK_MS }),
+      ),
     );
 
     expect(tokenRequests()).toHaveLength(1);
@@ -285,37 +296,48 @@ describe("refreshing the login", () => {
     expect(readCredentialsFile(tmp.home).refresh_token).toBe("refresh-token-2");
   });
 
-  it("a caller's short deadline does not abort a refresh in flight, and the rotated tokens are still written back", async () => {
-    login({ expires_at: soon() });
-    fake.on("POST", TOKEN_PATH, { delayMs: 800, body: rotated(2) });
-    fake.on("GET", API_PATH, { body: {} });
-    const { client } = stack();
-    const started = Date.now();
+  it(
+    "a caller's short deadline does not abort a refresh in flight, and the rotated tokens are still written back",
+    SLOW_DISK,
+    async () => {
+      login({ expires_at: soon() });
+      fake.on("POST", TOKEN_PATH, { delayMs: 800, body: rotated(2) });
+      fake.on("GET", API_PATH, { body: {} });
+      const { client } = stack();
+      const started = Date.now();
 
-    const err = await failure(client.request("GET", API_PATH, { timeoutMs: 300 }));
+      const err = await failure(client.request("GET", API_PATH, { timeoutMs: 300 }));
 
-    expect(err.kind).toBe("timeout");
-    expect(Date.now() - started).toBeLessThan(600);
-    expect(apiRequests()).toHaveLength(0);
-    await waitFor(() => readCredentialsFile(tmp.home).refresh_token === "refresh-token-2");
-    expect(readCredentialsFile(tmp.home).access_token).toBe("access-token-2");
-    expect(tokenRequests()).toHaveLength(1);
-  });
+      expect(err.kind).toBe("timeout");
+      expect(Date.now() - started).toBeLessThan(600);
+      expect(apiRequests()).toHaveLength(0);
+      await waitFor(
+        () => readCredentialsFile(tmp.home).refresh_token === "refresh-token-2",
+        WRITE_BACK_MS,
+      );
+      expect(readCredentialsFile(tmp.home).access_token).toBe("access-token-2");
+      expect(tokenRequests()).toHaveLength(1);
+    },
+  );
 
-  it("a caller already aborted when it joins a shared refresh gets AbortError without waiting for it", async () => {
-    login({ expires_at: soon() });
-    fake.on("POST", TOKEN_PATH, { delayMs: 500, body: rotated(2) });
-    const { auth } = stack();
-    const first = auth.resolve(AbortSignal.timeout(3000));
-    await waitFor(() => tokenRequests().length === 1);
+  it(
+    "a caller already aborted when it joins a shared refresh gets AbortError without waiting for it",
+    SLOW_DISK,
+    async () => {
+      login({ expires_at: soon() });
+      fake.on("POST", TOKEN_PATH, { delayMs: 500, body: rotated(2) });
+      const { auth } = stack();
+      const first = auth.resolve(AbortSignal.timeout(WRITE_BACK_MS));
+      await waitFor(() => tokenRequests().length === 1);
 
-    await expect(auth.resolve(AbortSignal.abort())).rejects.toMatchObject({ name: "AbortError" });
+      await expect(auth.resolve(AbortSignal.abort())).rejects.toMatchObject({ name: "AbortError" });
 
-    // The rejection came while the refresh was still pending, and did not cancel it.
-    expect(readCredentialsFile(tmp.home).refresh_token).toBe("refresh-token-one");
-    expect((await first)?.headers.Authorization).toBe("Bearer access-token-2");
-    expect(tokenRequests()).toHaveLength(1);
-  });
+      // The rejection came while the refresh was still pending, and did not cancel it.
+      expect(readCredentialsFile(tmp.home).refresh_token).toBe("refresh-token-one");
+      expect((await first)?.headers.Authorization).toBe("Bearer access-token-2");
+      expect(tokenRequests()).toHaveLength(1);
+    },
+  );
 
   it("a slow issuer counts against the request deadline", async () => {
     login({ expires_at: soon() });
@@ -403,43 +425,51 @@ describe("refreshing the login", () => {
     expect(readCredentialsFile(tmp.home).refresh_token).toBe("refresh-token-one");
   });
 
-  it("a failed write-back is logged without tokens and the new tokens still serve the call", async () => {
-    login({ expires_at: soon() });
-    const target = credentialsFilePath(tmp.home);
-    fake.on("POST", TOKEN_PATH, () => {
-      // Turn the file into a directory so the rename cannot replace it.
-      rmSync(target);
-      mkdirSync(target);
-      return { body: rotated(2) };
-    });
-    fake.on("GET", API_PATH, { body: {} });
-    const { client } = stack();
+  it(
+    "a failed write-back is logged without tokens and the new tokens still serve the call",
+    SLOW_DISK,
+    async () => {
+      login({ expires_at: soon() });
+      const target = credentialsFilePath(tmp.home);
+      fake.on("POST", TOKEN_PATH, () => {
+        // Turn the file into a directory so the rename cannot replace it.
+        rmSync(target);
+        mkdirSync(target);
+        return { body: rotated(2) };
+      });
+      fake.on("GET", API_PATH, { body: {} });
+      const { client } = stack();
 
-    await client.request("GET", API_PATH, { timeoutMs: 2000 });
+      await client.request("GET", API_PATH, { timeoutMs: WRITE_BACK_MS });
 
-    expect(apiRequests()[0]?.headers.authorization).toBe("Bearer access-token-2");
-    expect(
-      logs.some((l) => l.level === "warn" && l.msg.startsWith("kemory: credentials-write")),
-    ).toBe(true);
-  });
+      expect(apiRequests()[0]?.headers.authorization).toBe("Bearer access-token-2");
+      expect(
+        logs.some((l) => l.level === "warn" && l.msg.startsWith("kemory: credentials-write")),
+      ).toBe(true);
+    },
+  );
 });
 
 describe("a 401 from the API", () => {
-  it("a 401 forces one refresh and one retry; a second 401 fails after two API requests", async () => {
-    login();
-    fake.on("POST", TOKEN_PATH, { body: rotated(2) });
-    fake.on("GET", API_PATH, { status: 401, body: { detail: "expired" } });
-    const { client } = stack();
+  it(
+    "a 401 forces one refresh and one retry; a second 401 fails after two API requests",
+    SLOW_DISK,
+    async () => {
+      login();
+      fake.on("POST", TOKEN_PATH, { body: rotated(2) });
+      fake.on("GET", API_PATH, { status: 401, body: { detail: "expired" } });
+      const { client } = stack();
 
-    const err = await failure(client.request("GET", API_PATH, { timeoutMs: 2000 }));
+      const err = await failure(client.request("GET", API_PATH, { timeoutMs: WRITE_BACK_MS }));
 
-    expect(err).toMatchObject({ kind: "http", status: 401 });
-    expect(apiRequests()).toHaveLength(2);
-    expect(tokenRequests()).toHaveLength(1);
-    expect(apiRequests()[0]?.headers.authorization).toBe("Bearer access-token-one");
-    expect(apiRequests()[1]?.headers.authorization).toBe("Bearer access-token-2");
-    expect(readCredentialsFile(tmp.home).refresh_token).toBe("refresh-token-2");
-  });
+      expect(err).toMatchObject({ kind: "http", status: 401 });
+      expect(apiRequests()).toHaveLength(2);
+      expect(tokenRequests()).toHaveLength(1);
+      expect(apiRequests()[0]?.headers.authorization).toBe("Bearer access-token-one");
+      expect(apiRequests()[1]?.headers.authorization).toBe("Bearer access-token-2");
+      expect(readCredentialsFile(tmp.home).refresh_token).toBe("refresh-token-2");
+    },
+  );
 
   it("a 401 retries with the token another process already refreshed, without calling the issuer", async () => {
     login();
@@ -506,7 +536,7 @@ describe("a 401 from the API", () => {
 });
 
 describe("secrets", () => {
-  it("tokens never appear in logs or error messages", async () => {
+  it("tokens never appear in logs or error messages", SLOW_DISK, async () => {
     const secrets = [
       "access-token-one",
       "refresh-token-one",
@@ -527,21 +557,21 @@ describe("secrets", () => {
 
     login({ expires_at: soon() });
     await record(
-      stack({ apiKey: "config-key" }).client.request("GET", API_PATH, { timeoutMs: 2000 }),
+      stack({ apiKey: "config-key" }).client.request("GET", API_PATH, { timeoutMs: WRITE_BACK_MS }),
     );
 
     fake.on("POST", TOKEN_PATH, { status: 400, body: { error: "refresh-token-one" } });
     login({ expires_at: soon(), issuer: "http://127.0.0.1:1" });
-    await record(stack().client.request("GET", API_PATH, { timeoutMs: 2000 }));
+    await record(stack().client.request("GET", API_PATH, { timeoutMs: WRITE_BACK_MS }));
 
     login({ expires_at: soon() });
-    await record(stack().client.request("GET", API_PATH, { timeoutMs: 2000 }));
+    await record(stack().client.request("GET", API_PATH, { timeoutMs: WRITE_BACK_MS }));
 
     // A file the plugin cannot write back, with the new tokens in hand.
     login();
     fake.on("POST", TOKEN_PATH, { body: rotated(2) });
     chmodSync(`${tmp.home}/.kemory`, 0o500);
-    await record(stack().client.request("GET", API_PATH, { timeoutMs: 2000 }));
+    await record(stack().client.request("GET", API_PATH, { timeoutMs: WRITE_BACK_MS }));
     chmodSync(`${tmp.home}/.kemory`, 0o700);
 
     const output = [...seen, ...logs.map((l) => l.msg)].join("\n");

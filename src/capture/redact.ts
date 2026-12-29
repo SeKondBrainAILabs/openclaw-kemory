@@ -7,6 +7,8 @@
 // The assignment is ':', '=' or '=>' (PHP arrays, Ruby hashes, Perl's fat comma). A JavaScript
 // arrow function whose parameter is a keyword (`token => token.trim()`) is redacted too: a missed
 // password is worse.
+// Go's ':=' has its own pattern, DECLARED, below: ':=' in the separators here would take
+// 'token := &oauth2.Token{AccessToken:' as the assignment and leave the value inside in clear.
 // JSON nested in JSON strings (more backslashes, line breaks written as \n) is matched by
 // NESTED_ASSIGNMENT below, not by a wider separator here: in 'secret:\n  db_password: ...' a wider
 // one takes 'db_password:' as the value of 'secret' and leaves the password in clear.
@@ -109,9 +111,9 @@ const SK_DASHED = new RegExp(String.raw`(?:\b|${AFTER_ESCAPE})sk-[a-z0-9_-]{16,}
 const GITHUB_PAT = /github_pat_[A-Za-z0-9]{16,}_[A-Za-z0-9]{32,}/g;
 // An Authorization header up to its scheme word, also as HTTP_AUTHORIZATION or
 // Proxy-Authorization. The name may be quoted, with backslashes in nested JSON, and the separator
-// is ':', '=', '=>', ',' after a quoted name, or blanks before a quote. A match never crosses a
-// line.
-const AUTH_HEADER = String.raw`(?:(?<![a-z])|${AFTER_ESCAPE})authorization(?:\\{0,32}["']?\]?[ \t]{0,16}[:=]>?|\\{0,32}["'][ \t]{0,16},|[ \t]{1,16}(?=\\{0,32}["']))[ \t]{0,16}\\{0,32}["']?`;
+// is ':', '=', '=>', ':=', ',' after a quoted name, or blanks before a quote. A match never crosses
+// a line.
+const AUTH_HEADER = String.raw`(?:(?<![a-z])|${AFTER_ESCAPE})authorization(?:\\{0,32}["']?\]?[ \t]{0,16}(?::=|[:=]>?)|\\{0,32}["'][ \t]{0,16},|[ \t]{1,16}(?=\\{0,32}["']))[ \t]{0,16}\\{0,32}["']?`;
 // What follows the scheme word. Group 1 is the value, the only part redacted. It may not start
 // with $, < or {, which mark a placeholder. The final {5,} is uncapped so that no tail of a long
 // value is left in clear.
@@ -181,6 +183,15 @@ function suffixedSpans(text: string): [number, number][] {
 }
 const GOOGLE_API_KEY = /AIza[0-9A-Za-z_-]{35}/g;
 const GITLAB_PAT = /glpat-[A-Za-z0-9_.-]{20,}/g;
+// A Go declaration, name := value, also inside a conversion such as []byte("..."). Literals in other
+// calls, such as aws.String("..."), are not covered. The caps bound the scan.
+const GAP = String.raw`(?:\s|\\{1,32}[nrt])`;
+const GO_CONVERSION = String.raw`(?:(?:(?:\[[0-9]{0,8}\](?:byte|rune)|string)\(${GAP}{0,16}){1,2}\\{0,32})?`;
+const DECLARED_HEAD = String.raw`\\{0,32}["']?${GAP}{0,256}:=${GAP}{0,256}\\{0,32}${GO_CONVERSION}`;
+const DECLARED = new RegExp(
+  `${QUOTED_NAME}${DECLARED_HEAD}(?:${QUOTED_VALUE}|["']?${VALUE})`,
+  "gi",
+);
 // An AWS secret access key where the patterns above see no assignment: after its name written with
 // blanks or with no ':' or '=' ('aws configure', console text, XML), or after its access key ID
 // (CSV, table). Only group 1, the key, is redacted; it ends the match. Its exact length of 40 keeps
@@ -303,6 +314,7 @@ export function redact(text: string): string {
     ...QUOTED_ASSIGNMENTS,
     GOOGLE_API_KEY,
     GITLAB_PAT,
+    DECLARED,
   ]) {
     for (const match of text.matchAll(pattern)) {
       spans.push([match.index, match.index + match[0].length]);

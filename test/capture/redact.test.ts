@@ -1081,6 +1081,126 @@ describe("redact private key bodies", () => {
   });
 });
 
+describe("redact: Go := declarations", () => {
+  it.each([
+    ['password := "hunter2hunter2"', "hunter2hunter2"],
+    ['password:="hunter2hunter2"', "hunter2hunter2"],
+    ['token := "abcdef123456"', "abcdef123456"],
+    ['secret := []byte("abcdef123456")', "abcdef123456"],
+    ['authorization := "Basic dXNlcjpodW50ZXIy"', "dXNlcjpodW50ZXIy"],
+  ])("redacts the value in %s", (input, value) => {
+    expect(redact(input)).not.toContain(value);
+  });
+
+  // Passes today: a fix must not lose it.
+  it("still redacts a credential nested in a declared struct", () => {
+    expect(redact('token := &oauth2.Token{AccessToken: "abcdef123456"}')).not.toContain(
+      "abcdef123456",
+    );
+  });
+
+  // Passes today: the same values with '=' are caught, so only the separator differs.
+  it.each([
+    ['password = "hunter2hunter2"', "hunter2hunter2"],
+    ['token = "abcdef123456"', "abcdef123456"],
+    ['authorization = "Basic dXNlcjpodW50ZXIy"', "dXNlcjpodW50ZXIy"],
+  ])("redacts the value in %s", (input, value) => {
+    expect(redact(input)).not.toContain(value);
+  });
+
+  it("redacts a declared value for every name, spacing and conversion, in every JSON nesting", () => {
+    const names = [
+      ...keywords,
+      "private_key",
+      "access_key",
+      "account_key",
+      "AWS_SECRET_ACCESS_KEY",
+    ];
+    const value = "hunter2hunter2";
+    const forms: ((name: string) => string)[] = [
+      (name) => `${name} := "${value}"`,
+      (name) => `${name}:="${value}"`,
+      (name) => `${name} := '${value}'`,
+      (name) => `${name} := ${value}`,
+      (name) => `${name} := []byte("${value}")`,
+      (name) => `${name} := [32]byte([]byte("${value}"))`,
+      (name) => `${name} := []rune("${value}")`,
+      (name) => `${name} := string("${value}")`,
+      (name) => `${name} :=\n\t"${value}"`,
+    ];
+    for (const name of names) {
+      for (const form of forms) {
+        for (let levels = 0; levels <= 4; levels += 1) {
+          const input = nest(form(name), levels);
+          expect(redact(input), input).not.toContain(value);
+        }
+      }
+    }
+  });
+
+  it("redacts only the declared value and keeps the text around it", () => {
+    const cases: [string, string][] = [
+      ['password := "abc123" next', '[REDACTED]" next'],
+      ['secret := []byte("hunter2hunter2")', '[REDACTED]")'],
+      ['password := "correct horse battery"', '[REDACTED]"'],
+      ['dbPassword := "hunter2hunter2"', 'db[REDACTED]"'],
+      ['authorization := "Basic dXNlcjpodW50ZXIy"', 'authorization := "Basic [REDACTED]"'],
+      ['authorization := "Token hunter2hunter2"', 'authorization := "Token [REDACTED]"'],
+    ];
+    for (const [input, want] of cases) {
+      expect(redact(input), input).toBe(want);
+    }
+    for (const credential of ["Basic dXNlcjpodW50ZXIy", "Token hunter2hunter2"]) {
+      for (let levels = 1; levels <= 4; levels += 1) {
+        const input = nest(`authorization := "${credential}"`, levels);
+        expect(redact(input), input).not.toContain(credential.split(" ")[1]);
+      }
+    }
+  });
+
+  it("does not hide a secret inside or after a declared value", () => {
+    for (const input of [
+      'token := &oauth2.Token{AccessToken: "hunter2hunter2"}',
+      'token := login(password="hunter2hunter2")',
+      'secret := Config{Password: "hunter2hunter2"}',
+      'token := "see password="hunter2hunter2"',
+      'secret := []byte(cfg{Password: "hunter2hunter2"})',
+    ]) {
+      expect(redact(input), input).not.toContain("hunter2hunter2");
+    }
+  });
+
+  it("keeps prose, counts, empty and short values around :=", () => {
+    for (const input of [
+      "use `token :=`, then `x` here",
+      "use `token:=` and then `x` here",
+      "token_count := 123456",
+      "TOKEN_COUNT := 123456",
+      'token := ""',
+      "token := nil",
+      'password := "abc12"',
+      "we use := for the token here",
+      "password, err := readPassword()",
+      'authorization := "Basic $CREDS"',
+      'authorization := "Basic auth header"',
+      'tokens := strings.Split(line, ",")',
+    ]) {
+      expect(redact(input), input).toBe(input);
+    }
+  });
+
+  it("returns long repeated declarations that hold no credential unchanged", () => {
+    for (const unit of [
+      `token :=${" ".repeat(40)}`,
+      `authorization :=${" ".repeat(16)}`,
+      'token := "ab"\n',
+    ]) {
+      const input = unit.repeat(Math.ceil(110_000 / unit.length));
+      expect(redact(input), unit).toBe(input);
+    }
+  });
+});
+
 describe("redact: vendor keys, suffixed names and quoted values", () => {
   // Placeholder values in the shape of real keys, joined at run time.
   const BODY = "A1b2C3d4E5f6G7h8J9k0L1m2N3p4Q5r6S7t";

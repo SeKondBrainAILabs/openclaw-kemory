@@ -105,6 +105,33 @@ describe("kemory tools", () => {
     ).toBeNull();
   });
 
+  it("the factory returns null for a scheduled run with an owner-private audience", () => {
+    const { factory } = setup();
+
+    for (const sessionKey of [
+      "agent:main:cron:job-1",
+      "agent:main:cron:job-1:run:run-1",
+      "AGENT:MAIN:CRON:JOB-1:RUN:RUN-1",
+      " agent:main:cron:job-1\n",
+    ]) {
+      const ctx = { ...OWNER, sessionKey };
+      expect(factory(ctx), JSON.stringify(sessionKey)).toBeNull();
+      expect(
+        factory({ ...ctx, inputProvenance: { kind: "external_user" } }),
+        `external_user ${JSON.stringify(sessionKey)}`,
+      ).toBeNull();
+    }
+  });
+
+  it("the factory returns null for a job that runs in the owner's own chat or a named session", () => {
+    const { factory } = setup();
+    const inputProvenance = { kind: "internal_system", sourceTool: "cron" };
+
+    for (const sessionKey of ["agent:main:main", "agent:main:project-x"]) {
+      expect(factory({ ...OWNER, sessionKey, inputProvenance }), sessionKey).toBeNull();
+    }
+  });
+
   it("the tool names match the manifest", async () => {
     const { readFile } = await import("node:fs/promises");
     const manifest = JSON.parse(await readFile("openclaw.plugin.json", "utf8"));

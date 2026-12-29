@@ -1,4 +1,5 @@
 import type { MemoryPluginCapability } from "openclaw/plugin-sdk/memory-host-core";
+import { memoryAllowed } from "./audience.js";
 import { NOT_SIGNED_IN } from "./auth.js";
 import { KemoryError } from "./client.js";
 import { parseHits, searchMemories } from "./search.js";
@@ -20,14 +21,16 @@ const DOT_SEGMENT_IDS = new Set(["", ".", ".."]);
 /**
  * Search and get expose the owner's private memory, so they run only for the
  * agent's own direct sessions. Operator and host authority never qualify, and
- * a missing audience is no audience: the host decides who the owner is.
+ * a missing audience is no audience: the host decides who the owner is. An
+ * owner audience is not enough for a cron or incognito session key.
  */
 function assertOwnerSession(context: CallerContext, agentId: string): void {
   const { authority } = context;
   if (
     authority.kind !== "session" ||
     authority.audience?.kind !== "owner-private" ||
-    authority.audience.agentId !== agentId
+    authority.audience.agentId !== agentId ||
+    !memoryAllowed({ memoryAudience: authority.audience, sessionKey: authority.sessionKey })
   ) {
     throw new Error(DENIED);
   }

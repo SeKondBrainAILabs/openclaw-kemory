@@ -16,20 +16,26 @@
 // further here: its value has no upper cap, where kemory-cli stops at 512 characters and leaves the
 // tail, and the next header is also looked for inside a value that was redacted. kemory-cli does not
 // have the AWS_SECRET rule.
+// GOOGLE_API_KEY, GITLAB_PAT, the suffixed-name patterns and QUOTED_VALUE follow kemory-cli
+// internal/hook/redact.go (googleAPIKey, gitlabPAT, suffixed, deepSuffixed and the quoted-value
+// branch of secret). One difference: the closing quote stays in the text, where kemory-cli redacts it.
 
-// An assignment and its value, after a name: as written, and in nested JSON.
-const PLAIN_SEPARATOR = String.raw`\\?["']?\s*[:=]>?\s*\\?["']?`;
+// An assignment and its value, after a name: as written, and in nested JSON. A HEAD stops before
+// the value's opening quote; a SEPARATOR takes that quote too.
+const PLAIN_HEAD = String.raw`\\?["']?\s*[:=]>?\s*\\?`;
 // The caps on backslashes and whitespace bound the scan.
-const NESTED_SEPARATOR = String.raw`\\{0,32}["']?(?:\s|\\{1,32}[nrt]){0,256}[:=]>?(?:\s|\\{1,32}[nrt]){0,256}\\{0,32}["']?`;
+const NESTED_HEAD = String.raw`\\{0,32}["']?(?:\s|\\{1,32}[nrt]){0,256}[:=]>?(?:\s|\\{1,32}[nrt]){0,256}\\{0,32}`;
+const PLAIN_SEPARATOR = `${PLAIN_HEAD}["']?`;
+const NESTED_SEPARATOR = `${NESTED_HEAD}["']?`;
 const VALUE = String.raw`(?:bearer\s+)?[^\s"',;}]{6,}`;
+const KEYWORDS =
+  "api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd";
 
 const CREDENTIAL_PATTERN = new RegExp(
-  String.raw`(bearer\s+[\w\-.]{8,}|(?:api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd)${PLAIN_SEPARATOR}${VALUE}|sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|-----BEGIN[^-]+PRIVATE KEY-----)`,
+  String.raw`(bearer\s+[\w\-.]{8,}|(?:${KEYWORDS})${PLAIN_SEPARATOR}${VALUE}|sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|-----BEGIN[^-]+PRIVATE KEY-----)`,
 );
 
-const NESTED_ASSIGNMENT = new RegExp(
-  `(?:api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd)${NESTED_SEPARATOR}${VALUE}`,
-);
+const NESTED_ASSIGNMENT = new RegExp(`(?:${KEYWORDS})${NESTED_SEPARATOR}${VALUE}`);
 
 // The password in a user:password argument of -u, -U, --user or --proxy-user (curl and the like), on
 // any command: aliases, $CURL and prose leak it too. The flag ends a short cluster (-sSu), takes
@@ -118,6 +124,27 @@ const AUTH_SCHEMES: [scheme: string, shape: RegExp][] = [
 const KEY_NAME = `(?:secret[a-z0-9_-]{0,24}?key|(?:private|access|account)[_-]?key)`;
 const KEY_ASSIGNMENT = new RegExp(`${KEY_NAME}${PLAIN_SEPARATOR}${VALUE}`, "gi");
 const NESTED_KEY_ASSIGNMENT = new RegExp(`${KEY_NAME}${NESTED_SEPARATOR}${VALUE}`, "gi");
+// A quoted value, blanks included, up to but not including its closing quote. In nested JSON the
+// backslashes that escape that quote count toward the 256.
+const QUOTED_VALUE = String.raw`(?:"[^"\n]{6,256}(?=")|'[^'\n]{6,256}(?='))`;
+const QUOTED_NAME = `(?:${KEYWORDS}|${KEY_NAME})`;
+const QUOTED_ASSIGNMENTS = [PLAIN_HEAD, NESTED_HEAD].map(
+  (head) => new RegExp(`${QUOTED_NAME}${head}${QUOTED_VALUE}`, "gi"),
+);
+// Upper-case names with a suffix, such as DB_PASSWORD_PROD or SECRET_KEY_BASE. Case-sensitive, so
+// that names like password_field stay. A TOKEN name with a number of up to 64 digits is a count
+// (TOKEN_COUNT=123456), not a credential.
+const SUFFIX = "(?:[0-9]{1,4}(?:_[A-Z0-9]{1,16}){0,6}|(?:_[A-Z0-9]{1,16}){1,6})";
+const TOKEN_NAME = `(?:API_?TOKEN|ACCESS_?TOKEN|AUTH_?TOKEN|TOKEN)${SUFFIX}`;
+const SECRET_NAME = `(?:API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|ACCOUNT_?KEY|SECRET|PASSWORD|PASSWD|PWD)${SUFFIX}`;
+const NOT_COUNT = String.raw`(?![0-9]{1,64}(?![^\s"',;}]))`;
+const SUFFIXED_VALUE = String.raw`(?:${QUOTED_VALUE}|["']?[^\s"',;}]{6,})`;
+const SUFFIXED_ASSIGNMENTS = [PLAIN_HEAD, NESTED_HEAD].flatMap((head) => [
+  new RegExp(`${TOKEN_NAME}${head}${NOT_COUNT}${SUFFIXED_VALUE}`, "g"),
+  new RegExp(`${SECRET_NAME}${head}${SUFFIXED_VALUE}`, "g"),
+]);
+const GOOGLE_API_KEY = /AIza[0-9A-Za-z_-]{35}/g;
+const GITLAB_PAT = /glpat-[A-Za-z0-9_.-]{20,}/g;
 // An AWS secret access key where the patterns above see no assignment: after its name written with
 // blanks or with no ':' or '=' ('aws configure', console text, XML), or after its access key ID
 // (CSV, table). Only group 1, the key, is redacted; it ends the match. Its exact length of 40 keeps
@@ -149,6 +176,10 @@ export function redact(text: string): string {
     STRIPE_KEY,
     KEY_ASSIGNMENT,
     NESTED_KEY_ASSIGNMENT,
+    ...QUOTED_ASSIGNMENTS,
+    ...SUFFIXED_ASSIGNMENTS,
+    GOOGLE_API_KEY,
+    GITLAB_PAT,
   ]) {
     for (const match of text.matchAll(pattern)) {
       spans.push([match.index, match.index + match[0].length]);

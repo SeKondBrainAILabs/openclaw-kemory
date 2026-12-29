@@ -147,20 +147,38 @@ const SUFFIX = "(?:[0-9]{1,4}(?:_[A-Z0-9]{1,16}){0,6}|(?:_[A-Z0-9]{1,16}){1,6})"
 const TOKEN_NAME = `(?:API_?TOKEN|ACCESS_?TOKEN|AUTH_?TOKEN|TOKEN)${SUFFIX}`;
 const SECRET_NAME = `(?:API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|ACCOUNT_?KEY|SECRET|PASSWORD|PASSWD|PWD)${SUFFIX}`;
 const NOT_COUNT = String.raw`(?![0-9]{1,64}(?![^\s"',;}]))`;
-const SUFFIXED_VALUE = String.raw`(?:${QUOTED_VALUE}|["']?[^\s"',;}]{6,})`;
-// A name with an empty value takes the next name of its kind as that value, and the scan would then
-// resume past it and leave its secret in clear. So the first name is refused when the second has a
-// value of its own. The lookahead reads a bounded part of that value, to keep the scan linear, and
-// first skips what a backtracking head can leave in front of the next name, such as an escaped \n.
-const LEFT_BY_HEAD = String.raw`(?:[\s\\>]|(?<=\\)[nrt]){0,256}`;
-const suffixedAssignment = (name: string, head: string, guard: string) => {
-  const nextAssignment = String.raw`${LEFT_BY_HEAD}${name}${head}(?:${QUOTED_VALUE}|["']?[^\s"',;}]{6})`;
-  return new RegExp(`${name}${head}(?!${nextAssignment})${guard}${SUFFIXED_VALUE}`, "g");
-};
-const SUFFIXED_ASSIGNMENTS = [PLAIN_HEAD, NESTED_HEAD].flatMap((head) => [
-  suffixedAssignment(TOKEN_NAME, head, NOT_COUNT),
-  suffixedAssignment(SECRET_NAME, head, ""),
-]);
+// The value is only looked ahead at, so the scan resumes where it starts: a name with an empty value
+// takes the next line's name as its value, and a match that consumed it would leave that name's
+// secret in clear. Group 1 is a whole quoted value. Group 2 is only the start of an unquoted one,
+// and VALUE_REST reads the rest once for all the names inside it, which keeps the scan linear.
+const SUFFIXED_VALUE_START = String.raw`(?:(${QUOTED_VALUE})|(["']?[^\s"',;}]{6}))`;
+const VALUE_REST = /[^\s"',;}]*/y;
+const SUFFIXED_ASSIGNMENTS = [PLAIN_HEAD, NESTED_HEAD].flatMap((head) =>
+  [
+    [TOKEN_NAME, NOT_COUNT],
+    [SECRET_NAME, ""],
+  ].map(([name, guard]) => new RegExp(`${name}${head}(?=${guard}${SUFFIXED_VALUE_START})`, "g")),
+);
+
+/** Each suffixed name with its value, also a name that is inside another name's value. */
+function suffixedSpans(text: string): [number, number][] {
+  const spans: [number, number][] = [];
+  for (const pattern of SUFFIXED_ASSIGNMENTS) {
+    let readTo = 0;
+    for (const match of text.matchAll(pattern)) {
+      const [head, quoted, start = ""] = match;
+      let end = match.index + head.length + (quoted ?? start).length;
+      // An unquoted value that starts before readTo ends there at the latest, already covered.
+      if (quoted === undefined && end > readTo) {
+        VALUE_REST.lastIndex = end;
+        VALUE_REST.test(text);
+        end = readTo = VALUE_REST.lastIndex;
+      }
+      spans.push([match.index, end]);
+    }
+  }
+  return spans;
+}
 const GOOGLE_API_KEY = /AIza[0-9A-Za-z_-]{35}/g;
 const GITLAB_PAT = /glpat-[A-Za-z0-9_.-]{20,}/g;
 // An AWS secret access key where the patterns above see no assignment: after its name written with
@@ -268,7 +286,11 @@ export function redact(text: string): string {
   // No pattern is a branch of another, and none is a second pass: a branch wins the leftmost match
   // and can leave a later secret in clear, and replacing one's matches first could consume a
   // keyword that another needs. All run on the original text and their spans are merged.
-  const spans: [number, number][] = [...keyBlockSpans(text), ...puttySpans(text)];
+  const spans: [number, number][] = [
+    ...keyBlockSpans(text),
+    ...puttySpans(text),
+    ...suffixedSpans(text),
+  ];
   // The patterns whose whole match is redacted.
   for (const pattern of [
     EVERY_CREDENTIAL,
@@ -279,7 +301,6 @@ export function redact(text: string): string {
     KEY_ASSIGNMENT,
     NESTED_KEY_ASSIGNMENT,
     ...QUOTED_ASSIGNMENTS,
-    ...SUFFIXED_ASSIGNMENTS,
     GOOGLE_API_KEY,
     GITLAB_PAT,
   ]) {

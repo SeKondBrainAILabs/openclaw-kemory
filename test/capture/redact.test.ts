@@ -1237,6 +1237,12 @@ describe("redact: vendor keys, suffixed names and quoted values", () => {
       ["PASSWORD_OLD:", "PASSWORD_NEW: "],
       ["PASSWORD_OLD=", "PASSWORD_NEW="],
       ["TOKEN_A=", "TOKEN_B="],
+      ["DB_PASSWORD_OLD:", "DB_PASSWORD_NEW: "],
+      ["DB_PASSWORD_OLD=", "DB_PASSWORD_NEW="],
+      ["MY_TOKEN_A=", "MY_TOKEN_B="],
+      ["PASSWORD_OLD:", "DB_PASSWORD_NEW: "],
+      ["DB_SECRET_OLD=", "export app.DB_SECRET_NEW="],
+      ["PASSWORD_OLD=", `${"LONG_PREFIX_".repeat(10)}PASSWORD_NEW=`],
     ]) {
       for (const value of ["hunter2hunter2", '"correct horse battery"']) {
         for (let levels = 0; levels <= 4; levels += 1) {
@@ -1244,6 +1250,13 @@ describe("redact: vendor keys, suffixed names and quoted values", () => {
           expect(redact(input), input).not.toMatch(/hunter2|horse|battery/);
         }
       }
+    }
+  });
+
+  it("removes both values when a second suffixed name is glued into the first value", () => {
+    for (const glue of [".", "-", "&", "/"]) {
+      const input = `PASSWORD_A=hunter2hunter2${glue}PASSWORD_B=correcthorse`;
+      expect(redact(input), input).not.toMatch(/hunter2|correcthorse/);
     }
   });
 
@@ -1259,6 +1272,14 @@ describe("redact: vendor keys, suffixed names and quoted values", () => {
     ]) {
       const input = unit.repeat(Math.ceil(110_000 / unit.length));
       expect(redact(input) === input, unit).toBe(true);
+    }
+  });
+
+  it("redacts a long unbroken run of suffixed names without reading its value once per name", () => {
+    // Reading the rest of the run from each name runs past the test timeout.
+    for (const unit of ["PASSWORD_1=", "TOKEN_A:"]) {
+      const input = unit.repeat(Math.ceil(440_000 / unit.length));
+      expect(redact(input), unit).toBe("[REDACTED]");
     }
   });
 });

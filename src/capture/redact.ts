@@ -18,6 +18,10 @@
 // further here: its value has no upper cap, where kemory-cli stops at 512 characters and leaves the
 // tail, and the next header is also looked for inside a value that was redacted. kemory-cli does not
 // have the AWS_SECRET rule.
+// GOOGLE_API_KEY, GITLAB_PAT, the suffixed-name patterns and QUOTED_VALUE follow kemory-cli
+// internal/hook/redact.go (googleAPIKey, gitlabPAT, suffixed, deepSuffixed and the quoted-value
+// branch of secret). Two differences: the closing quote stays in the text, where kemory-cli redacts
+// it, and a name inside a quoted value or a suffixed name's value is matched too.
 // keyBlockSpans and puttySpans follow kemory-cli internal/hook/redact.go (redactKeyBlocks,
 // redactPuTTY), and return spans on the original text where kemory-cli replaces the text first.
 // Known limits, as there:
@@ -28,10 +32,13 @@
 //   header: 'Private-Lines: 1' right before 'Private-Lines: 2' leaves both key lines.
 // - ssh.com keys ('---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----') are not matched.
 
-// An assignment and its value, after a name: as written, and in nested JSON.
-const PLAIN_SEPARATOR = String.raw`\\?["']?\s*[:=]>?\s*\\?["']?`;
+// An assignment and its value, after a name: as written, and in nested JSON. A HEAD stops before
+// the value's opening quote; a SEPARATOR takes that quote too.
+const PLAIN_HEAD = String.raw`\\?["']?\s*[:=]>?\s*\\?`;
 // The caps on backslashes and whitespace bound the scan.
-const NESTED_SEPARATOR = String.raw`\\{0,32}["']?(?:\s|\\{1,32}[nrt]){0,256}[:=]>?(?:\s|\\{1,32}[nrt]){0,256}\\{0,32}["']?`;
+const NESTED_HEAD = String.raw`\\{0,32}["']?(?:\s|\\{1,32}[nrt]){0,256}[:=]>?(?:\s|\\{1,32}[nrt]){0,256}\\{0,32}`;
+const PLAIN_SEPARATOR = `${PLAIN_HEAD}["']?`;
+const NESTED_SEPARATOR = `${NESTED_HEAD}["']?`;
 const VALUE = String.raw`(?:bearer\s+)?[^\s"',;}]{6,}`;
 const KEYWORDS =
   "api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd";
@@ -127,11 +134,59 @@ const AUTH_SCHEMES: [scheme: string, shape: RegExp][] = [
 // ACCOUNT_KEY. Own patterns, not more keywords in the two above: a longer match there wins the
 // leftmost match, and in 'access_key: password="..."' the password would be left in clear.
 const KEY_NAME = `(?:secret[a-z0-9_-]{0,24}?key|(?:private|access|account)[_-]?key)`;
-// A quoted value, blanks included, up to its closing quote.
-const QUOTED_VALUE = String.raw`(?:"[^"\n]{6,256}(?=")|'[^'\n]{6,256}(?='))`;
-const QUOTED_NAME = `(?:${KEYWORDS}|${KEY_NAME})`;
 const KEY_ASSIGNMENT = new RegExp(`${KEY_NAME}${PLAIN_SEPARATOR}${VALUE}`, "gi");
 const NESTED_KEY_ASSIGNMENT = new RegExp(`${KEY_NAME}${NESTED_SEPARATOR}${VALUE}`, "gi");
+// A quoted value, blanks included, up to but not including its closing quote. In nested JSON the
+// backslashes that escape that quote count toward the 256.
+const QUOTED_VALUE = String.raw`(?:"[^"\n]{6,256}(?=")|'[^'\n]{6,256}(?='))`;
+const QUOTED_NAME = `(?:${KEYWORDS}|${KEY_NAME})`;
+// The value, group 1, is only looked ahead at: in 'read -p "Password: " pw; export SECRET="..."' the
+// prompt's closing quote reads as an opening one, and a match that consumed that "value" would take
+// the next name with it and leave its secret in clear.
+const QUOTED_ASSIGNMENTS = [PLAIN_HEAD, NESTED_HEAD].map(
+  (head) => new RegExp(`${QUOTED_NAME}${head}(?=(${QUOTED_VALUE}))`, "gi"),
+);
+// Upper-case names with a suffix, such as DB_PASSWORD_PROD or SECRET_KEY_BASE. Case-sensitive, so
+// that names like password_field stay. A TOKEN name with a number of up to 64 digits is a count
+// (TOKEN_COUNT=123456), not a credential.
+const SUFFIX = "(?:[0-9]{1,4}(?:_[A-Z0-9]{1,16}){0,6}|(?:_[A-Z0-9]{1,16}){1,6})";
+const TOKEN_NAME = `(?:API_?TOKEN|ACCESS_?TOKEN|AUTH_?TOKEN|TOKEN)${SUFFIX}`;
+const SECRET_NAME = `(?:API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|ACCOUNT_?KEY|SECRET|PASSWORD|PASSWD|PWD)${SUFFIX}`;
+const NOT_COUNT = String.raw`(?![0-9]{1,64}(?![^\s"',;}]))`;
+// The value is only looked ahead at, so the scan resumes where it starts: a name with an empty value
+// takes the next line's name as its value, and a match that consumed it would leave that name's
+// secret in clear. Group 1 is a whole quoted value. Group 2 is only the start of an unquoted one,
+// and VALUE_REST reads the rest once for all the names inside it, which keeps the scan linear.
+const SUFFIXED_VALUE_START = String.raw`(?:(${QUOTED_VALUE})|(["']?[^\s"',;}]{6}))`;
+const VALUE_REST = /[^\s"',;}]*/y;
+const SUFFIXED_ASSIGNMENTS = [PLAIN_HEAD, NESTED_HEAD].flatMap((head) =>
+  [
+    [TOKEN_NAME, NOT_COUNT],
+    [SECRET_NAME, ""],
+  ].map(([name, guard]) => new RegExp(`${name}${head}(?=${guard}${SUFFIXED_VALUE_START})`, "g")),
+);
+
+/** Each suffixed name with its value, also a name that is inside another name's value. */
+function suffixedSpans(text: string): [number, number][] {
+  const spans: [number, number][] = [];
+  for (const pattern of SUFFIXED_ASSIGNMENTS) {
+    let readTo = 0;
+    for (const match of text.matchAll(pattern)) {
+      const [head, quoted, start = ""] = match;
+      let end = match.index + head.length + (quoted ?? start).length;
+      // An unquoted value that starts before readTo ends there at the latest, already covered.
+      if (quoted === undefined && end > readTo) {
+        VALUE_REST.lastIndex = end;
+        VALUE_REST.test(text);
+        end = readTo = VALUE_REST.lastIndex;
+      }
+      spans.push([match.index, end]);
+    }
+  }
+  return spans;
+}
+const GOOGLE_API_KEY = /AIza[0-9A-Za-z_-]{35}/g;
+const GITLAB_PAT = /glpat-[A-Za-z0-9_.-]{20,}/g;
 // A Go declaration, name := value, also inside a conversion such as []byte("..."). Literals in other
 // calls, such as aws.String("..."), are not covered. The caps bound the scan.
 const GAP = String.raw`(?:\s|\\{1,32}[nrt])`;
@@ -246,7 +301,11 @@ export function redact(text: string): string {
   // No pattern is a branch of another, and none is a second pass: a branch wins the leftmost match
   // and can leave a later secret in clear, and replacing one's matches first could consume a
   // keyword that another needs. All run on the original text and their spans are merged.
-  const spans: [number, number][] = [...keyBlockSpans(text), ...puttySpans(text)];
+  const spans: [number, number][] = [
+    ...keyBlockSpans(text),
+    ...puttySpans(text),
+    ...suffixedSpans(text),
+  ];
   // The patterns whose whole match is redacted.
   for (const pattern of [
     EVERY_CREDENTIAL,
@@ -256,10 +315,18 @@ export function redact(text: string): string {
     STRIPE_KEY,
     KEY_ASSIGNMENT,
     NESTED_KEY_ASSIGNMENT,
+    GOOGLE_API_KEY,
+    GITLAB_PAT,
     DECLARED,
   ]) {
     for (const match of text.matchAll(pattern)) {
       spans.push([match.index, match.index + match[0].length]);
+    }
+  }
+  for (const pattern of QUOTED_ASSIGNMENTS) {
+    for (const match of text.matchAll(pattern)) {
+      const value = match[1] as string; // Safe: group 1 is part of every QUOTED_ASSIGNMENTS match.
+      spans.push([match.index, match.index + match[0].length + value.length]);
     }
   }
   for (const match of text.matchAll(USER_FLAG)) {

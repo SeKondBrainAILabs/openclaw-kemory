@@ -1200,3 +1200,222 @@ describe("redact: Go := declarations", () => {
     }
   });
 });
+
+describe("redact: vendor keys, suffixed names and quoted values", () => {
+  // Placeholder values in the shape of real keys, joined at run time.
+  const BODY = "A1b2C3d4E5f6G7h8J9k0L1m2N3p4Q5r6S7t";
+  it.each([
+    ["Google API key", ["AI", "za", BODY].join("")],
+    ["GitLab token", ["gl", "pat-", BODY].join("")],
+    ["upper-case name with a suffix", `DB_PASSWORD_PROD=${BODY}`],
+    ["quoted passphrase with spaces", `password: "correct horse ${BODY}"`],
+  ])("removes a %s", (_name, text) => {
+    expect(redact(text)).not.toContain(BODY);
+  });
+
+  const googleKey = ["AI", "za", BODY].join("");
+  const gitlabToken = ["gl", "pat-", BODY].join("");
+  const suffixed = [
+    "API_KEY_X",
+    "APIKEY_X",
+    "API_TOKEN_X",
+    "ACCESS_TOKEN_X",
+    "AUTH_TOKEN_X",
+    "TOKEN_X",
+    "SECRET_X",
+    "PRIVATE_KEY_X",
+    "ACCESS_KEY_X",
+    "ACCOUNT_KEY_X",
+    "PASSWORD_X",
+    "PASSWD_X",
+    "PWD_X",
+    "PASSWORD2",
+    "DB_PASSWORD2_PROD",
+    "TOKEN_A_B_C_D_E_F",
+  ];
+
+  it("removes a whole quoted value for every name, quoting and JSON nesting", () => {
+    const names = [
+      "api_key",
+      "api-key",
+      "apikey",
+      "api_token",
+      "access_token",
+      "auth_token",
+      "token",
+      "secret",
+      "password",
+      "passwd",
+      "pwd",
+      "private_key",
+      "access_key",
+      "account_key",
+      "AWS_SECRET_ACCESS_KEY",
+      ...suffixed,
+    ];
+    type Form = (name: string, value: string) => string;
+    const forms: Form[] = [
+      (k, v) => `${k}: "${v}"`,
+      (k, v) => `${k}='${v}'`,
+      (k, v) => `{"${k}": "${v}"}`,
+      (k, v) => `{\\"${k}\\": \\"${v}\\"}`,
+      (k, v) => `${k} => "${v}"`,
+    ];
+    const words = ["correct", "horse", "battery;", "staple"];
+    for (const name of names) {
+      for (const form of forms) {
+        for (let levels = 0; levels <= 4; levels += 1) {
+          const input = nest(form(name, "correct horse, battery; staple"), levels);
+          const out = redact(input);
+          for (const word of words) expect(out, input).not.toContain(word);
+        }
+      }
+    }
+    // Words of three letters Q, so that any part of the value left behind shows.
+    const long = (length: number) =>
+      "QQQ "
+        .repeat(length)
+        .slice(0, length - 1)
+        .concat("Q");
+    for (const name of ["password", "TOKEN_X"]) {
+      for (const [index, form] of forms.entries()) {
+        // The escaped-quote form's own backslash counts toward the 256.
+        const longest = index === 3 ? 255 : 256;
+        for (let levels = 0; levels <= 4; levels += 1) {
+          for (const length of [6, levels === 0 ? longest : 200]) {
+            const input = nest(form(name, long(length)), levels);
+            expect(redact(input), input).not.toContain("Q");
+          }
+        }
+      }
+    }
+  });
+
+  it("removes the value of every upper-case name with a suffix, in every separator and JSON nesting", () => {
+    const value = "hunter2hunter2";
+    for (const name of suffixed) {
+      for (const separator of ["=", ": ", " = ", " => "]) {
+        for (let levels = 0; levels <= 4; levels += 1) {
+          const input = nest(`${name}${separator}${value}`, levels);
+          expect(redact(input), input).not.toContain(value);
+        }
+      }
+    }
+    expect(redact(`DB_PASSWORD_PROD=${value}`)).toBe("DB_[REDACTED]");
+    expect(redact("SECRET_KEY_BASE=abcdef123456")).toBe("[REDACTED]");
+  });
+
+  it("redacts only the value and keeps the closing quote and the text around it", () => {
+    const cases: [string, string][] = [
+      ['password: "correct horse battery" next', '[REDACTED]" next'],
+      ['{"password": "correct horse battery", "x": "keep"}', '{"[REDACTED]", "x": "keep"}'],
+      ['password: "ab cd efgh"', '[REDACTED]"'],
+      [`use ${googleKey} here`, "use [REDACTED] here"],
+      [`use ${gitlabToken} here`, "use [REDACTED] here"],
+      [`TOKEN_COUNT=${"1".repeat(65)}`, "[REDACTED]"],
+    ];
+    for (const [input, want] of cases) {
+      expect(redact(input), input).toBe(want);
+    }
+  });
+
+  it("keeps counts, lower-case suffixed names, short quoted values and near-miss keys", () => {
+    for (const input of [
+      "TOKEN_COUNT=123456",
+      "TOKEN_COUNT => 123456",
+      "MAX_TOKEN_LIMIT=4096000",
+      `TOKEN_COUNT=${"1".repeat(64)}`,
+      "SECRET_ROTATION_DAYS=90",
+      "PASSWORD_MIN_LENGTH=12",
+      "db_password_prod=hunter2",
+      "TOKEN_A_B_C_D_E_F_G=valueabc123",
+      'password: "my pw"',
+      'my password is "correct horse battery"',
+      ["AI", "za", BODY.slice(0, 34)].join(""),
+      ["gl", "pat-", BODY.slice(0, 19)].join(""),
+    ]) {
+      expect(redact(input), input).toBe(input);
+    }
+    // An unclosed quote is cut at the first blank.
+    expect(redact('password: "correct horse')).toBe("[REDACTED] horse");
+  });
+
+  it("the quoted, suffixed and vendor-key rules do not hide the secret after them", () => {
+    for (const input of [
+      `${googleKey}password=hunter2hunter2`,
+      `${gitlabToken}-password=hunter2hunter2`,
+      "TOKEN_COUNT=123456 password=hunter2hunter2",
+      'SECRET_NAME: password="hunter2hunter2"',
+      'token: "see password="hunter2hunter2"',
+    ]) {
+      expect(redact(input), input).not.toContain("hunter2");
+    }
+  });
+
+  it("removes a whole quoted value after a prompt string that ends with a name", () => {
+    // The prompt's closing quote reads as an opening one, so its "value" holds the next name.
+    for (const input of [
+      'read -p "Password: " pw; export SECRET="correct horse battery"',
+      'print("Enter password: "); password = "correct horse battery"',
+      'echo -n "Password: "; PASSWORD="correct horse battery"',
+      "read -p 'Password: ' pw; export SECRET='correct horse battery'",
+      'read -p "Secret key: " pw; export private_key="correct horse battery"',
+    ]) {
+      for (let levels = 0; levels <= 4; levels += 1) {
+        const nested = nest(input, levels);
+        expect(redact(nested), nested).not.toMatch(/correct|horse|battery/);
+      }
+    }
+  });
+
+  it("removes the value of a suffixed name that follows one with no value", () => {
+    for (const [empty, name] of [
+      ["PASSWORD_OLD:", "PASSWORD_NEW: "],
+      ["PASSWORD_OLD=", "PASSWORD_NEW="],
+      ["TOKEN_A=", "TOKEN_B="],
+      ["DB_PASSWORD_OLD:", "DB_PASSWORD_NEW: "],
+      ["DB_PASSWORD_OLD=", "DB_PASSWORD_NEW="],
+      ["MY_TOKEN_A=", "MY_TOKEN_B="],
+      ["PASSWORD_OLD:", "DB_PASSWORD_NEW: "],
+      ["DB_SECRET_OLD=", "export app.DB_SECRET_NEW="],
+      ["PASSWORD_OLD=", `${"LONG_PREFIX_".repeat(10)}PASSWORD_NEW=`],
+    ]) {
+      for (const value of ["hunter2hunter2", '"correct horse battery"']) {
+        for (let levels = 0; levels <= 4; levels += 1) {
+          const input = nest(`${empty}\n${name}${value}`, levels);
+          expect(redact(input), input).not.toMatch(/hunter2|horse|battery/);
+        }
+      }
+    }
+  });
+
+  it("removes both values when a second suffixed name is glued into the first value", () => {
+    for (const glue of [".", "-", "&", "/"]) {
+      const input = `PASSWORD_A=hunter2hunter2${glue}PASSWORD_B=correcthorse`;
+      expect(redact(input), input).not.toMatch(/hunter2|correcthorse/);
+    }
+  });
+
+  it("returns long repeated names and quotes that hold no credential unchanged", () => {
+    // A pattern that rescans the rest of the text from each name runs past the test timeout.
+    for (const unit of [
+      "TOKEN_A",
+      "PASSWORD1",
+      "SECRET_AAAAAAAAAAAAAAAA",
+      "AIza ",
+      "glpat- ",
+      'password="a\n',
+    ]) {
+      const input = unit.repeat(Math.ceil(110_000 / unit.length));
+      expect(redact(input) === input, unit).toBe(true);
+    }
+  });
+
+  it("redacts a long unbroken run of suffixed names without reading its value once per name", () => {
+    // Reading the rest of the run from each name runs past the test timeout.
+    for (const unit of ["PASSWORD_1=", "TOKEN_A:"]) {
+      const input = unit.repeat(Math.ceil(440_000 / unit.length));
+      expect(redact(input), unit).toBe("[REDACTED]");
+    }
+  });
+});

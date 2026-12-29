@@ -80,7 +80,7 @@ openclaw kemory status
 - Each save holds at most the last 12 new prompts and 8000 characters.
 - Prompts are saved mid-session once 3 new ones have built up. Whatever is still unsent is flushed at compaction, at session end and at gateway shutdown.
 - They are stored in the namespace `user:sessions` with visibility `user-private`, in the organisation your login or API key belongs to.
-- A mark in `~/.kemory/.captured/` records what has been saved, so nothing is saved twice. It is written only after Kemory accepts a save, so a failed save is retried with a later turn.
+- A mark in `~/.kemory/.captured/` records what has been saved, so it is not sent again. If the history is rewritten and no longer matches the mark, a prompt can be saved again. The mark is written only after Kemory accepts a save, so a failed save is retried with a later turn.
 
 Change the namespace and visibility with `captureNamespace` and `captureVisibility`.
 

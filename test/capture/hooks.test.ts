@@ -883,6 +883,22 @@ describe("capture when hooks for one session overlap", () => {
     expect(sentContent(0)).toMatch(/\n\n- a\n- b$/);
     expect(sentContent(1)).toMatch(/\n\n- n1\n- n2\n- n3$/);
   });
+
+  it("a turn that starts as an idle session_end begins reads the rewound mark", async () => {
+    const fakeApi = setup();
+    await endTurn(fakeApi, owned("a", "b", "c"));
+
+    // The old mark only searches the first three prompts, so "a b c" must sit past them:
+    // a turn that reads it too early finds no match and sends everything again.
+    const window = owned("earlier", "a", "b", "c", "d", "e", "f");
+    await Promise.all([
+      endSession(fakeApi, "idle"),
+      endTurn(fakeApi, window, { ...OWNER_CTX, sessionId: "s2" }),
+    ]);
+
+    expect(posts()).toHaveLength(2);
+    expect(sentContent(1)).toMatch(/\n\n- d\n- e\n- f$/);
+  });
 });
 
 describe("capture hooks when the handler itself throws", () => {

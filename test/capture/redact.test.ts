@@ -1232,6 +1232,21 @@ describe("redact: vendor keys, suffixed names and quoted values", () => {
     }
   });
 
+  it("removes the value of a suffixed name that follows one with no value", () => {
+    for (const [empty, name] of [
+      ["PASSWORD_OLD:", "PASSWORD_NEW: "],
+      ["PASSWORD_OLD=", "PASSWORD_NEW="],
+      ["TOKEN_A=", "TOKEN_B="],
+    ]) {
+      for (const value of ["hunter2hunter2", '"correct horse battery"']) {
+        for (let levels = 0; levels <= 4; levels += 1) {
+          const input = nest(`${empty}\n${name}${value}`, levels);
+          expect(redact(input), input).not.toMatch(/hunter2|horse|battery/);
+        }
+      }
+    }
+  });
+
   it("returns long repeated names and quotes that hold no credential unchanged", () => {
     // A pattern that rescans the rest of the text from each name runs past the test timeout.
     for (const unit of [

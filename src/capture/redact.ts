@@ -148,9 +148,18 @@ const TOKEN_NAME = `(?:API_?TOKEN|ACCESS_?TOKEN|AUTH_?TOKEN|TOKEN)${SUFFIX}`;
 const SECRET_NAME = `(?:API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|ACCOUNT_?KEY|SECRET|PASSWORD|PASSWD|PWD)${SUFFIX}`;
 const NOT_COUNT = String.raw`(?![0-9]{1,64}(?![^\s"',;}]))`;
 const SUFFIXED_VALUE = String.raw`(?:${QUOTED_VALUE}|["']?[^\s"',;}]{6,})`;
+// A name with an empty value takes the next name of its kind as that value, and the scan would then
+// resume past it and leave its secret in clear. So the first name is refused when the second has a
+// value of its own. The lookahead reads a bounded part of that value, to keep the scan linear, and
+// first skips what a backtracking head can leave in front of the next name, such as an escaped \n.
+const LEFT_BY_HEAD = String.raw`(?:[\s\\>]|(?<=\\)[nrt]){0,256}`;
+const suffixedAssignment = (name: string, head: string, guard: string) => {
+  const nextAssignment = String.raw`${LEFT_BY_HEAD}${name}${head}(?:${QUOTED_VALUE}|["']?[^\s"',;}]{6})`;
+  return new RegExp(`${name}${head}(?!${nextAssignment})${guard}${SUFFIXED_VALUE}`, "g");
+};
 const SUFFIXED_ASSIGNMENTS = [PLAIN_HEAD, NESTED_HEAD].flatMap((head) => [
-  new RegExp(`${TOKEN_NAME}${head}${NOT_COUNT}${SUFFIXED_VALUE}`, "g"),
-  new RegExp(`${SECRET_NAME}${head}${SUFFIXED_VALUE}`, "g"),
+  suffixedAssignment(TOKEN_NAME, head, NOT_COUNT),
+  suffixedAssignment(SECRET_NAME, head, ""),
 ]);
 const GOOGLE_API_KEY = /AIza[0-9A-Za-z_-]{35}/g;
 const GITLAB_PAT = /glpat-[A-Za-z0-9_.-]{20,}/g;

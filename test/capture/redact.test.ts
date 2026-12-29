@@ -923,3 +923,160 @@ describe("redact: more credential shapes", () => {
     }
   });
 });
+
+describe("redact private key bodies", () => {
+  // Placeholder text in the shape of a key body, not a real key.
+  const BODY = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo";
+  const label = ["PRIVATE", "KEY"].join(" ");
+
+  it("removes the body of a PEM key, not only its BEGIN line", () => {
+    const pem = `-----BEGIN ${label}-----\n${BODY}\n-----END ${label}-----`;
+    expect(redact(`use this:\n${pem}\nthanks`)).not.toContain(BODY);
+  });
+
+  it("removes the private lines of a PuTTY key", () => {
+    expect(redact(`Private-Lines: 1\n${BODY}\nPrivate-MAC: 00ff`)).not.toContain(BODY);
+  });
+
+  const begin = (name: string) => `-----BEGIN ${name}-----`;
+  const end = (name: string) => `-----END ${name}-----`;
+  const rsa = `RSA ${label}`;
+  const full = "A".repeat(64);
+  const last = `${"B".repeat(63)}=`;
+  const block = (name: string, headers = "") =>
+    `${begin(name)}\n${headers}${full}\n${last}\n${end(name)}`;
+
+  it("replaces a whole PEM, OpenSSH or PGP private key block and keeps the text around it", () => {
+    const blocks = [
+      block(label),
+      block(rsa),
+      block(`EC ${label}`),
+      block(`OPENSSH ${label}`),
+      block(`ENCRYPTED ${label}`),
+      block(rsa, `Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,${"0F".repeat(16)}\n\n`),
+      block(`PGP ${label} BLOCK`, "Version: GnuPG v2\n\n"),
+    ];
+    for (const key of blocks) {
+      expect(redact(`x ${key} y`), key).toBe("x [REDACTED] y");
+    }
+    const quoted = [begin(rsa), "", full, "", last, end(rsa)].map((line) => `> ${line}`);
+    expect(redact(`${quoted.join("\n")} after`)).toBe("> [REDACTED] after");
+  });
+
+  it("removes the base64 lines of a key with no END line and keeps the prose after it", () => {
+    const cut = `${begin(rsa)}\n${full}\n${last}`;
+    expect(redact(`${cut}\nNote: cut off`)).toBe("[REDACTED]\nNote: cut off");
+    expect(redact(`${begin(rsa)}\n${full}\n${begin(rsa)}\n${full}\n${end(rsa)} after`)).toBe(
+      "[REDACTED] after",
+    );
+  });
+
+  it("looks for the END line up to 16384 characters after the BEGIN line", () => {
+    const within = `${begin(rsa)}${".".repeat(16384)}${end(rsa)} after`;
+    expect(redact(within)).toBe("[REDACTED] after");
+    const beyond = `${begin(rsa)}${".".repeat(16385)}${end(rsa)} after`;
+    expect(redact(beyond)).toBe(`[REDACTED]${".".repeat(16385)}${end(rsa)} after`);
+  });
+
+  it("replaces a key and the secret name in front of it together", () => {
+    expect(redact(`set JWT_SECRET=${block(rsa)} done`)).toBe("set JWT_[REDACTED] done");
+    expect(redact(`set password: ${block(rsa)} done`)).toBe("set [REDACTED] done");
+    const file = JSON.stringify({ key: `${block(rsa)}\n`, client_email: "a@b.c" });
+    expect(redact(file)).toBe(String.raw`{"key":"[REDACTED]\n","client_email":"a@b.c"}`);
+  });
+
+  it("replaces a PuTTY key from Private-Lines to its MAC, under every line prefix and line break", () => {
+    const cases: [string, string][] = [
+      [
+        "Public-Lines: 1\nAAAAB3\nPrivate-Lines: 2\nAAA\nBBB\nPrivate-MAC: 0123abcd\nthanks",
+        "Public-Lines: 1\nAAAAB3\n[REDACTED]\nthanks",
+      ],
+      ["Private-Lines: 1\nZz9Yy8Xx\nPrivate-Hash: 0123abcd", "[REDACTED]"],
+      ["> Private-Lines: 1\n> AAA\n> Private-MAC: 0f", "> [REDACTED]"],
+      ["Private-Lines: 2\n\nAAA\n  \nBBB\n\nkeep", "[REDACTED]\n\nkeep"],
+    ];
+    for (const [input, want] of cases) {
+      expect(redact(input), input).toBe(want);
+    }
+
+    const prefixes = ["", "  ", "\t", "> ", "# ", "// ", "- ", "1: "];
+    // Real breaks, then the same written as escapes with one and with two backslashes.
+    const breaks = ["\n", "\r\n", "\\n", "\\r\\n", "\\\\n", "\\\\r\\\\n"];
+    const [first, second] = ["q".repeat(64), "Zz9Yy8Xx"];
+    for (const prefix of prefixes) {
+      for (const eol of breaks) {
+        for (const mac of [["Private-MAC: 00ff00ff"], []]) {
+          const lines = ["Public-Lines: 1", "AAAAB3", "Private-Lines: 2", first, second, ...mac];
+          const input = [...lines, "what is wrong?"].map((line) => prefix + line).join(eol);
+          const out = redact(input);
+          for (const gone of [first, second, "Private-MAC"]) {
+            expect(out, input).not.toContain(gone);
+          }
+          expect(out, input).toContain("AAAAB3");
+          expect(out, input).toContain("what is wrong?");
+        }
+      }
+    }
+  });
+
+  it("takes only as many lines as the Private-Lines count states", () => {
+    const cases: [string, string][] = [
+      ["Private-Lines: 3\nAAA", "[REDACTED]"],
+      ["Private-Lines: 0\nkeep", "[REDACTED]\nkeep"],
+      [
+        "set Private-Lines: 2 in the header\nnext line\nthird\nfourth line",
+        "set [REDACTED]\nfourth line",
+      ],
+    ];
+    for (const [input, want] of cases) {
+      expect(redact(input), input).toBe(want);
+    }
+  });
+
+  it("removes a key body inside JSON nested 0 to 5 levels deep", () => {
+    const shapes = [
+      `${begin(rsa)}\n\t${full}`,
+      `Private-Lines: 1\r\n${full}\r\nend`,
+      `Private-Lines:\t1\r\n${full}\r\nend`,
+    ];
+    for (const shape of shapes) {
+      for (let levels = 0; levels <= 5; levels += 1) {
+        const input = nest(shape, levels);
+        expect(redact(input), input).not.toContain(full);
+      }
+    }
+  });
+
+  it("still removes a password that follows a key block", () => {
+    const out = redact(`${block(rsa)}\npassword=hunter2hunter2`);
+    expect(out).not.toContain("hunter2");
+    expect(out.endsWith("\n[REDACTED]")).toBe(true);
+  });
+
+  it("keeps public keys, certificates and a Private-Lines header with no usable count", () => {
+    for (const input of [
+      block("PUBLIC KEY"),
+      block("CERTIFICATE"),
+      "Private-Lines: 1234\nkeep",
+      "Private-Lines: many\nkeep",
+    ]) {
+      expect(redact(input), input).toBe(input);
+    }
+  });
+
+  it("returns within the test timeout on long repeated key headers", () => {
+    const units = [
+      begin(rsa),
+      `${begin(rsa)}-----END `,
+      `${begin(rsa)}\n${full}\n`,
+      "Private-Lines: 0\n",
+      "Private-Lines: 1\n",
+      "Private-Lines: 1\n\n",
+    ];
+    const inputs = units.map((unit) => unit.repeat(Math.ceil(200_000 / unit.length)));
+    inputs.push(`Private-Lines: 500${"\\".repeat(200_000)}`);
+    for (const input of inputs) {
+      expect(redact(input).length).toBeGreaterThan(0);
+    }
+  });
+});
